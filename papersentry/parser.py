@@ -151,6 +151,7 @@ def discover_remote_toc_image(link: str) -> str:
     from .page_toc_workflow import validate_remote_image
 
     with requests.Session() as session:
+        session.trust_env = False  # Ignore Windows/system proxy settings
         session.headers.update({"User-Agent": settings.USER_AGENT})
         for candidate in _remote_toc_candidates(link):
             valid, _error = validate_remote_image(candidate, session=session)
@@ -950,6 +951,7 @@ def _fetch_crossref_entries(feed: Feed, fallback: dict) -> list[dict]:
         },
         headers={"User-Agent": settings.USER_AGENT},
         timeout=settings.REQUEST_TIMEOUT,
+        proxies={"http": None, "https": None},
     )
     response.raise_for_status()
 
@@ -977,12 +979,14 @@ def _fetch_crossref_entries(feed: Feed, fallback: dict) -> list[dict]:
 def _fetch_entries(feed: Feed) -> tuple[list, str]:
     """Fetch RSS entries, falling back to Crossref when configured."""
     headers = {"User-Agent": settings.USER_AGENT}
+    _no_proxy = {"http": None, "https": None}
     try:
         response = requests.get(
             feed.url,
             headers=headers,
             timeout=settings.REQUEST_TIMEOUT,
             allow_redirects=True,
+            proxies=_no_proxy,
         )
         response.raise_for_status()
         return list(feedparser.parse(response.content).entries), "rss"
@@ -1151,8 +1155,6 @@ def _store_feed_entries(feed: Feed, prepared: list[dict], source: str) -> int:
                 print(f"  [OK] {feed.title}: 已使用 Crossref 回退")
 
     return new_count
-
-    return new_count, total_entries, error_msg
 
 
 def backfill_article_images(limit: int | None = None) -> dict:
@@ -1603,6 +1605,11 @@ def debug_abstract_single(article_id: int) -> None:
         print(f"  abstract_raw    : {len(res['abstract_raw'])} 字符")
         print(f"  abstract(cleaned): {len(res['abstract'])} 字符")
         print(f"  status_code     : {res['status_code']}")
+        if res.get("related_article_doi"):
+            print(f"  ── Related DOI ──")
+            print(f"  related_article_doi    : {res['related_article_doi']}")
+            print(f"  related_article_url    : {res.get('related_article_url', '')}")
+            print(f"  related_match_reason   : {res.get('related_match_reason', '')}")
         print()
 
         if res["abstract"]:

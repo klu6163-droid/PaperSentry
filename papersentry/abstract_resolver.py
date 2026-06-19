@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -30,6 +30,7 @@ from .abstract_candidates import (
     detect_source_conflicts,
     evaluate_candidate,
     source_profile,
+    source_rank,
     title_similarity,
 )
 from .abstract_metadata import collect_external_abstract_candidates
@@ -67,6 +68,7 @@ _CROSSREF_CACHE_TTL = 30 * 24 * 60 * 60
 
 def _make_http_session() -> requests.Session:
     session = requests.Session()
+    session.trust_env = False  # Ignore Windows/system proxy settings
     retry = Retry(
         total=2,
         connect=1,
@@ -1095,6 +1097,72 @@ def _extract_from_crossref_by_title(title: str) -> tuple[str, str, str, str]:
         return "", "", "", f"Crossref search 失败: {e}"
 
 
+def _resolve_related_doi_fallback(
+    related_doi: str,
+    title: str,
+    session: requests.Session | None = None,
+) -> list[AbstractCandidate]:
+    """Fetch abstracts for a related Wiley research DOI (OpenAlex → Crossref)."""
+    from .abstract_metadata import (
+        _get_json,
+        openalex_candidate,
+    )
+
+    if not related_doi:
+        return []
+
+    client = session or get_http_session()
+    candidates: list[AbstractCandidate] = []
+
+    # 1. OpenAlex by DOI
+    openalex_payload, status, error = _get_json(
+        "openalex",
+        related_doi,
+        f"https://api.openalex.org/works/{quote(f'https://doi.org/{related_doi}', safe='')}",
+        session=client,
+    )
+    candidate = openalex_candidate(
+        openalex_payload, related_doi, title, status=status, error=error,
+    )
+    # Override source to indicate related DOI origin
+    if candidate.text_clean:
+        candidate.source = "related_doi:openalex"
+        candidate.source_rank = source_rank("related_doi:openalex")
+        candidates.append(candidate)
+
+    # 2. Crossref by DOI (only if OpenAlex failed)
+    if not candidates or not any(c.quality == "complete" for c in candidates):
+        crossref_payload, status, error = _crossref_json(
+            "doi",
+            related_doi,
+            f"https://api.crossref.org/works/{related_doi}",
+            session=client,
+        )
+        if crossref_payload:
+            item = crossref_payload.get("message", {})
+            returned_doi = str(item.get("DOI", "") or "")
+            raw = _jats_to_text(str(item.get("abstract", "") or ""))
+            matched_title = str((item.get("title") or [""])[0])
+            if raw:
+                candidate = evaluate_candidate(
+                    raw,
+                    "related_doi:crossref",
+                    title=title,
+                    status_code=status,
+                    error=error,
+                    confidence=0.92,
+                    boundary="explicit",
+                    matched_title=matched_title,
+                    doi_match=(
+                        returned_doi.lower().strip()
+                        == related_doi.lower().strip()
+                    ),
+                )
+                candidates.append(candidate)
+
+    return [c for c in candidates if c.text_clean]
+
+
 def resolve_abstract(
     url: str,
     rss_data: dict = None,
@@ -1175,6 +1243,28 @@ def resolve_abstract(
 
     candidates = _dedupe_candidates(candidates)
     best_before_external, _preview_before_external = choose_best_candidate(candidates)
+
+    # Related DOI fallback for Wiley TOC / cover wrapper entries
+    if include_external and best_before_external is None:
+        from .abstract_candidates import (
+            extract_related_doi_from_errors,
+            is_wiley_toc_cover_wrapper,
+        )
+
+        all_errors = [c.error for c in candidates if c.error]
+        related_doi = extract_related_doi_from_errors(all_errors)
+
+
+        if is_wiley_toc_cover_wrapper(title, doi):
+            if related_doi:
+                related = _resolve_related_doi_fallback(
+                    related_doi, title, session,
+                )
+                if related:
+                    candidates.extend(related)
+                    candidates = _dedupe_candidates(candidates)
+                    best_before_external, _preview_before_external = choose_best_candidate(candidates)
+
     lookup_doi = doi or doi_found
     if include_external and best_before_external is None and lookup_doi:
         candidates.extend(collect_external_abstract_candidates(
@@ -1192,6 +1282,22 @@ def resolve_abstract(
         if candidate.error:
             errors.append(f"{candidate.source}: {candidate.error}")
 
+    # Propagate related DOI info from the selected candidate
+    from .abstract_candidates import extract_related_doi_from_errors as _extract_related
+
+    related_doi_value = ""
+    related_url_value = ""
+    related_reason_value = ""
+    if best and best.source.startswith("related_doi:"):
+        # The related DOI is embedded in the error strings
+        all_errors_for_related = [c.error for c in candidates if c.error]
+        related_doi_value = _extract_related(all_errors_for_related)
+        related_url_value = f"https://doi.org/{related_doi_value}" if related_doi_value else ""
+        related_reason_value = (
+            f"Wiley TOC/cover wrapper DOI; 摘要来自关联研究论文 {related_doi_value}"
+            if related_doi_value else ""
+        )
+
     result = {
         "abstract": best.text_clean if best else "",
         "abstract_raw": best.text_raw if best else "",
@@ -1205,6 +1311,9 @@ def resolve_abstract(
         "status_code": status_code,
         "final_url": final_url,
         "doi_found": doi_found,
+        "related_article_doi": related_doi_value,
+        "related_article_url": related_url_value,
+        "related_match_reason": related_reason_value,
         "decision_reason": (
             f"selected {best.source} rank={best.source_rank} "
             f"confidence={best.confidence:.2f} boundary={best.boundary}"

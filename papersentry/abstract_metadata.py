@@ -33,8 +33,15 @@ def _plain_text(value: str) -> str:
     return re.sub(r"\s+", " ", BeautifulSoup(html.unescape(value or ""), "html.parser").get_text(" ", strip=True)).strip()
 
 
-def _reject_linked_article_blurb(raw: str, target_doi: str) -> tuple[str, str]:
-    """Reject cover/recommendation blurbs that explicitly point to another DOI."""
+def _reject_linked_article_blurb(raw: str, target_doi: str) -> tuple[str, str, str]:
+    """Reject cover/recommendation blurbs that explicitly point to another DOI.
+
+    Returns (cleaned_text, doi_error, article_number).  The article_number is
+    extracted from patterns like ``In article number e70892`` and is used by the
+    related-DOI fallback when no explicit DOI is embedded in the blurb.
+    """
+    from .abstract_candidates import extract_article_number_from_text
+
     match = re.search(
         r"\b(?:in\s+(?:their|the)\s+research article|research article)\s*"
         r"(?:\(|\[)?\s*(?:doi\s*:\s*)?(10\.\d{4,9}/[^\s)\]]+)",
@@ -42,8 +49,11 @@ def _reject_linked_article_blurb(raw: str, target_doi: str) -> tuple[str, str]:
         re.IGNORECASE,
     )
     if match and _normalize_doi(match.group(1).rstrip(".,;")) != _normalize_doi(target_doi):
-        return "", f"description refers to a different research DOI: {match.group(1)}"
-    return raw, ""
+        article_number = extract_article_number_from_text(raw)
+        return "", f"description refers to a different research DOI: {match.group(1)}", article_number
+    # Even without an explicit DOI, extract article number for potential fallback
+    article_number = extract_article_number_from_text(raw)
+    return raw, "", article_number
 def _cache_path(provider: str, doi: str, suffix: str = "") -> Path:
     digest = hashlib.sha256(f"{provider}:{_normalize_doi(doi)}:{suffix}".encode("utf-8")).hexdigest()
     return _CACHE_DIR / provider / f"{digest}.json"
@@ -129,7 +139,7 @@ def openalex_candidate(payload: dict | None, doi: str, title: str, *, status: in
     returned_doi = _normalize_doi(str(payload.get("doi", "")))
     matched_title = _plain_text(str(payload.get("title", "")))
     raw = reconstruct_openalex_abstract(payload.get("abstract_inverted_index"))
-    raw, blurb_error = _reject_linked_article_blurb(raw, doi)
+    raw, blurb_error, article_number = _reject_linked_article_blurb(raw, doi)
     error = error or blurb_error
     doi_match = returned_doi == _normalize_doi(doi) if returned_doi else None
     if not raw and not error:
@@ -144,6 +154,7 @@ def openalex_candidate(payload: dict | None, doi: str, title: str, *, status: in
         boundary="explicit",
         matched_title=matched_title,
         doi_match=doi_match,
+        related_article_number=article_number,
     )
 
 
@@ -176,7 +187,7 @@ def semantic_scholar_candidate(payload: dict | None, doi: str, title: str, *, st
     returned_doi = _normalize_doi(str(payload.get("externalIds", {}).get("DOI", "")))
     matched_title = _plain_text(str(payload.get("title", "")))
     raw = _plain_text(str(payload.get("abstract", "") or ""))
-    raw, blurb_error = _reject_linked_article_blurb(raw, doi)
+    raw, blurb_error, article_number = _reject_linked_article_blurb(raw, doi)
     error = error or blurb_error
     doi_match = returned_doi == _normalize_doi(doi) if returned_doi else None
     if not raw and not error:
@@ -191,6 +202,7 @@ def semantic_scholar_candidate(payload: dict | None, doi: str, title: str, *, st
         boundary="explicit",
         matched_title=matched_title,
         doi_match=doi_match,
+        related_article_number=article_number,
     )
 
 
@@ -201,7 +213,7 @@ def figshare_candidate(search_payload: object, detail_payload: dict | None, doi:
     matched_title = _plain_text(str(detail.get("resource_title") or detail.get("title") or ""))
     defined_type = str(detail.get("defined_type_name", "")).lower().strip()
     raw = _plain_text(str(detail.get("description", "") or ""))
-    raw, blurb_error = _reject_linked_article_blurb(raw, doi)
+    raw, blurb_error, article_number = _reject_linked_article_blurb(raw, doi)
     error = error or blurb_error
     unsafe = bool(re.search(r"\b(?:supporting information|supplementary (?:data|material)|dataset description)\b", matched_title, re.I))
     valid_record = bool(exact) and defined_type == "journal contribution" and not unsafe
@@ -222,6 +234,7 @@ def figshare_candidate(search_payload: object, detail_payload: dict | None, doi:
         boundary="explicit",
         matched_title=matched_title,
         doi_match=True if valid_record else (False if exact else None),
+        related_article_number=article_number,
     )
 
 

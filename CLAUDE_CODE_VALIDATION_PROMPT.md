@@ -16,9 +16,9 @@ python -B scripts\smoke_check.py
 python -B -m papersentry repair-abstracts --dry-run --batch-size 25
 ```
 
-预期：40 项 unittest 全部通过，smoke 输出 `[OK] smoke check passed`，离线修复 dry-run 为 `checked = 2556` 且 `stats = {"unchanged": 2556}`。
+预期：47 项 unittest 全部通过，smoke 输出 `[OK] smoke check passed`。当前离线修复 dry-run 为 `checked = 3105`，其中 `unchanged = 3095`、`clear_non_article_summary = 10`、`would_change = 10`；这 10 条是更正/期号记录的只读重分类建议，不要直接 apply。
 
-另用 Python/Jinja2 解析 `papersentry/templates/*.html`。只读检查 `data/papersentry.db`：总文章数应为 2556；质量分布应为 complete 1096、metadata 535、missing 339、short 61、truncated 525；`PRAGMA integrity_check` 应为 `ok`；`PRAGMA foreign_key_check` 应为空。确认 complete 中标题等于摘要、非 article、Wiley 封面/人物简介模板、常见 mojibake 均为 0。不要把合法数学公式中的 LaTeX 命令误判为污染。
+另用 Python/Jinja2 解析 `papersentry/templates/*.html`。只读检查 `data/papersentry.db`：总文章数应为 3105；质量分布应为 complete 1250、metadata 580、missing 489、short 80、truncated 706；`PRAGMA integrity_check` 应为 `ok`；`PRAGMA foreign_key_check` 应为空。确认 complete 中标题等于摘要、非 article、Wiley 封面/人物简介模板、常见 mojibake 均为 0。不要把合法数学公式中的 LaTeX 命令误判为污染。
 
 ## 二、代码审查重点
 

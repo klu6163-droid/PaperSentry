@@ -210,6 +210,7 @@ def _cache_details(pmcid: str, figure_file: str, suffix: str) -> tuple[Path, str
 
 def _make_http_session() -> requests.Session:
     session = requests.Session()
+    session.trust_env = False  # Ignore Windows/system proxy settings
     retry = Retry(
         total=1,
         connect=1,

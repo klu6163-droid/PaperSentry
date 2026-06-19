@@ -209,6 +209,10 @@ python -B -m papersentry audit-abstracts --category "Nature Portfolio" --limit 2
 # SQLite 一致性备份会包含已提交的 WAL 状态，并校验备份本身
 python -B -m papersentry backup-db --label before-abstract-repair
 
+# 旧数据库启用 Wiley 关联 DOI 字段前，必须先备份并 dry-run
+python -B scripts\migrate_related_doi_columns.py --dry-run
+python -B scripts\migrate_related_doi_columns.py --apply
+
 # 仅用已缓存 raw_json 修复，默认 dry-run；写库必须显式 --apply
 python -B -m papersentry repair-abstracts --dry-run --batch-size 25
 python -B -m papersentry repair-abstracts --apply --batch-size 25

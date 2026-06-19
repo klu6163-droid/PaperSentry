@@ -272,5 +272,161 @@ class AbstractCompletionRegressionTests(unittest.TestCase):
         self.assertEqual(result["abstract"], "")
         self.assertIn("page DOI mismatch", result["abstract_error"])
 
+    def test_wiley_toc_cover_wrapper_detection(self):
+        from papersentry.abstract_candidates import is_wiley_toc_cover_wrapper
+
+        # Positive cases: Wiley TOC/cover patterns
+        self.assertTrue(is_wiley_toc_cover_wrapper(
+            "The Synergy of Multiple Polarization (Adv. Energy Mater. 22/2026)",
+            "10.1002/aenm.70999",
+        ))
+        self.assertTrue(is_wiley_toc_cover_wrapper(
+            "Bright Photoluminescence (Adv. Mater. 33/2026)",
+            "10.1002/adma.202600123",
+        ))
+        self.assertTrue(is_wiley_toc_cover_wrapper(
+            "Flexible Electronics (Adv. Funct. Mater. 15/2026)",
+            "10.1002/adfm.202600123",
+        ))
+        self.assertTrue(is_wiley_toc_cover_wrapper(
+            "Nanotechnology Breakthrough (Adv. Sci. 8/2026)",
+            "10.1002/advs.202600123",
+        ))
+
+        # Negative cases: non-Wiley or non-TOC
+        self.assertFalse(is_wiley_toc_cover_wrapper(
+            "A polymer study with complete results",
+            "10.1002/aenm.70999",
+        ))
+        self.assertFalse(is_wiley_toc_cover_wrapper(
+            "The Synergy of Multiple Polarization (Adv. Energy Mater. 22/2026)",
+            "10.1038/s41586-026-00001",
+        ))
+        self.assertFalse(is_wiley_toc_cover_wrapper(
+            "Regular article title",
+            "10.1021/acs.macromol.1c02345",
+        ))
+
+    def test_extract_related_doi_from_errors(self):
+        from papersentry.abstract_candidates import extract_related_doi_from_errors
+
+        errors = [
+            "openalex: description refers to a different research DOI: 10.1002/aenm.202600456",
+            "rss:content: some other error",
+        ]
+        self.assertEqual(
+            extract_related_doi_from_errors(errors),
+            "10.1002/aenm.202600456",
+        )
+
+        # No related DOI in errors
+        self.assertEqual(extract_related_doi_from_errors(["rss:content: error"]), "")
+        self.assertEqual(extract_related_doi_from_errors([]), "")
+
+    def test_reject_linked_article_blurb_extracts_article_number(self):
+        from papersentry.abstract_metadata import _reject_linked_article_blurb
+
+        # Article with "In article number" pattern
+        text = (
+            "In article number e70892, Pengfei Liu, Shuoyang Qiu, and co-workers "
+            "constructed a novel self-stacked structure for electromagnetic absorption."
+        )
+        cleaned, error, article_number = _reject_linked_article_blurb(text, "10.1002/aenm.70999")
+        self.assertEqual(article_number, "e70892")
+        self.assertEqual(cleaned, text)  # No DOI pattern, so text is kept
+        self.assertEqual(error, "")
+
+        # Article with DOI pattern
+        text_with_doi = (
+            "In their research article (doi: 10.1002/aenm.202600456), "
+            "the authors describe a related material."
+        )
+        cleaned2, error2, article_number2 = _reject_linked_article_blurb(
+            text_with_doi, "10.1002/aenm.70999",
+        )
+        self.assertEqual(cleaned2, "")
+        self.assertIn("10.1002/aenm.202600456", error2)
+        self.assertEqual(article_number2, "")
+
+    def test_related_doi_candidate_has_correct_source(self):
+        from papersentry.abstract_candidates import evaluate_candidate, source_rank
+
+        candidate = evaluate_candidate(
+            "We report a complete polymer study with controlled synthesis.",
+            "related_doi:openalex",
+            title="Target article",
+            confidence=0.88,
+            boundary="explicit",
+        )
+        self.assertEqual(candidate.source, "related_doi:openalex")
+        self.assertEqual(candidate.source_rank, source_rank("related_doi:openalex"))
+        self.assertGreater(candidate.source_rank, 80)
+
+    def test_related_doi_source_profile_has_warning(self):
+        from papersentry.abstract_candidates import source_profile
+
+        profile = source_profile("related_doi:openalex")
+        self.assertIn("关联 DOI", profile["label"])
+        self.assertFalse(profile["official"])
+        self.assertIn("关联研究论文 DOI", profile["warning"])
+
+    def test_related_doi_fallback_uses_bound_metadata_fetcher(self):
+        from papersentry.abstract_resolver import _resolve_related_doi_fallback
+
+        related_doi = "10.1002/aenm.202600456"
+        title = "Controlled polymer networks for durable energy storage"
+        words = (
+            "We report controlled polymer networks for durable energy storage. "
+            "Mechanical measurements confirm stable recovery after repeated cycling. "
+            "The resulting architecture retains performance under demanding conditions."
+        ).split()
+        inverted = {word: [index] for index, word in enumerate(words)}
+        payload = {
+            "doi": f"https://doi.org/{related_doi}",
+            "title": title,
+            "abstract_inverted_index": inverted,
+        }
+        with patch("papersentry.abstract_metadata._get_json", return_value=(payload, 200, "")):
+            candidates = _resolve_related_doi_fallback(related_doi, title)
+
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0].source, "related_doi:openalex")
+        self.assertEqual(candidates[0].quality, "complete")
+        self.assertTrue(candidates[0].doi_match)
+
+    def test_related_doi_does_not_overwrite_original_doi(self):
+        """The original article DOI must never be replaced by the related DOI."""
+        article = Article(
+            title="Wiley TOC entry",
+            summary="",
+            abstract_source="none",
+            abstract_quality="metadata",
+            doi="10.1002/aenm.70999",
+        )
+        result = {
+            "abstract": (
+                "We report a controlled polymer synthesis using reversible ionic junctions. "
+                "The resulting elastomer reaches 180 MJ m−3 toughness and recovers after "
+                "1,000 cycles of mechanical deformation. This approach opens new avenues "
+                "for designing next-generation biomaterials with tunable mechanical properties."
+            ),
+            "abstract_raw": "raw text",
+            "abstract_source": "related_doi:openalex",
+            "abstract_error": "",
+            "rss_summary": "",
+            "doi_found": "",  # Must NOT set this to the related DOI
+            "related_article_doi": "10.1002/aenm.202600456",
+            "related_article_url": "https://doi.org/10.1002/aenm.202600456",
+            "related_match_reason": "Wiley TOC/cover wrapper DOI",
+        }
+        action, changed = _apply_resolution(article, result, force=False)
+        self.assertTrue(changed)
+        self.assertEqual(article.doi, "10.1002/aenm.70999")  # Original DOI preserved
+        self.assertEqual(article.abstract_source, "related_doi:openalex")
+        self.assertEqual(article.related_article_doi, "10.1002/aenm.202600456")
+        self.assertEqual(article.related_article_url, "https://doi.org/10.1002/aenm.202600456")
+        self.assertEqual(article.related_match_reason, "Wiley TOC/cover wrapper DOI")
+
+
 if __name__ == "__main__":
     unittest.main()

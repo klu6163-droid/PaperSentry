@@ -66,6 +66,10 @@ class Article(Base):
     last_author = Column(String(500), nullable=True)
     last_author_is_corresponding = Column(Boolean, default=False)
     authors_json = Column(Text, nullable=True)  # 全量作者 JSON，便于审计/展开
+    # Wiley TOC/cover wrapper 关联研究论文
+    related_article_doi = Column(String(500), default="")       # 关联研究论文 DOI
+    related_article_url = Column(String(2000), default="")      # 关联研究论文 URL
+    related_match_reason = Column(Text, default="")              # 匹配原因说明
     # 摘要中文翻译（英文原文仍在 summary 列）
     summary_zh = Column(Text, default="")
     created_at = Column(DateTime, default=now_local_naive)

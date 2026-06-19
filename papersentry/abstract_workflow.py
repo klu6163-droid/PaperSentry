@@ -432,6 +432,21 @@ def _apply_resolution(article: Article, result: dict, force: bool) -> tuple[str,
         article.doi = result["doi_found"]
         changed = True
 
+    # Related DOI metadata (Wiley TOC/cover wrapper fallback)
+    if new_source.startswith("related_doi:"):
+        related_doi = result.get("related_article_doi", "") or ""
+        related_url = result.get("related_article_url", "") or ""
+        related_reason = result.get("related_match_reason", "") or ""
+        if related_doi != (article.related_article_doi or ""):
+            article.related_article_doi = related_doi
+            changed = True
+        if related_url != (article.related_article_url or ""):
+            article.related_article_url = related_url
+            changed = True
+        if related_reason != (article.related_match_reason or ""):
+            article.related_match_reason = related_reason
+            changed = True
+
     if changed:
         article.updated_at = now_local_naive()
     return action, changed
@@ -555,6 +570,9 @@ def enrich_abstracts_bounded(
                     "reliability": result.get("abstract_reliability", "低"),
                     "source_warning": source_warning,
                     "source_conflicts": result.get("abstract_source_conflicts", []),
+                    "related_article_doi": result.get("related_article_doi", ""),
+                    "related_article_url": result.get("related_article_url", ""),
+                    "related_match_reason": result.get("related_match_reason", ""),
                     "action": action,
                     "old_text": old_text[:500],
                     "new_text": (abstract_text or result.get("rss_summary") or "")[:500],
@@ -569,6 +587,7 @@ def enrich_abstracts_bounded(
                         "摘要来源": display_source,
                         "可靠性": result.get("abstract_reliability", "低"),
                         "来源差异": result.get("abstract_source_conflicts", []),
+                        "关联DOI": result.get("related_article_doi", ""),
                     },
                 })
             if dry_run:

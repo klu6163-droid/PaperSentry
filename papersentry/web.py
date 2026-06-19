@@ -445,6 +445,7 @@ async def refresh_all():
     """刷新所有 RSS 源"""
     from .parser import refresh_all_feeds
     result = refresh_all_feeds()
+    result["status"] = "ok"
     return JSONResponse(result)
 
 
@@ -453,6 +454,7 @@ async def refresh_feed(feed_id: int):
     """刷新单个 RSS 源"""
     from .parser import refresh_single_feed
     result = refresh_single_feed(feed_id)
+    result["status"] = "ok"
     return JSONResponse(result)
 
 

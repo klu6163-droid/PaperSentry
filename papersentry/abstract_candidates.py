@@ -27,6 +27,9 @@ _SOURCE_RANKS = {
     "institutional_repository": 82,
     "crossref_title_search": 80,
     "figshare": 78,
+    "related_doi:openalex": 86,
+    "related_doi:crossref": 90,
+    "related_doi:crossref_title_search": 79,
     "json_ld:description": 58,
     "article_meta:description": 55,
     "article_meta:og:description": 52,
@@ -44,6 +47,7 @@ _THIRD_PARTY_SOURCES = {
     "semantic_scholar",
     "figshare",
     "institutional_repository",
+    "related_doi",
 }
 
 _GENERIC_SOURCES = {    "json_ld:description",
@@ -86,6 +90,7 @@ class AbstractCandidate:
     title_similarity: float | None = None
     doi_match: bool | None = None
     boundary: str = "generic"
+    related_article_number: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -150,6 +155,7 @@ def evaluate_candidate(
     boundary: str = "generic",
     matched_title: str = "",
     doi_match: bool | None = None,
+    related_article_number: str = "",
 ) -> AbstractCandidate:
     """Clean and classify one candidate without comparing it to other candidates."""
     from .parser import clean_abstract_text, classify_abstract_quality
@@ -204,6 +210,7 @@ def evaluate_candidate(
         title_similarity=similarity,
         doi_match=doi_match,
         boundary=boundary,
+        related_article_number=related_article_number,
     )
 
 
@@ -278,6 +285,16 @@ def source_profile(source: str) -> dict:
         "figshare": ("Figshare", "低"),
         "institutional_repository": ("机构仓库", "低"),
     }
+    # Related DOI sources carry a specific warning
+    if source.startswith("related_doi:"):
+        inner = source[len("related_doi:"):]
+        inner_label = labels.get(inner, (inner, "中"))[0]
+        return {
+            "label": f"关联 DOI（{inner_label}）",
+            "reliability": "中",
+            "official": False,
+            "warning": "该摘要来自 Wiley 关联研究论文 DOI，不是 RSS 条目 DOI，需核对",
+        }
     for prefix, (label, reliability) in labels.items():
         if source == prefix or source.startswith(f"{prefix}:"):
             return {
@@ -328,3 +345,55 @@ def detect_source_conflicts(
     return list(dict.fromkeys(conflicts))
 def _join_error(current: str, addition: str) -> str:
     return "; ".join(part for part in (current, addition) if part)
+
+
+# ======== Wiley TOC / Cover Wrapper Detection ========
+
+_WILEY_JOURNAL_SUFFIX = re.compile(
+    r"\(Adv(?:iance|\.\s*(?:Mater(?:ials)?|Energy\s*Mater(?:ials)?|Funct(?:ional)?\s*Mater(?:ials)?|"
+    r"Sci(?:ence)?|Drug\s*Deliv(?:ery)?|Opt(?:ical)?\s*Mater(?:ials)?|Biosens(?:ors)?))[^)]*\)",
+    re.IGNORECASE,
+)
+_WILEY_ISSUE_PATTERN = re.compile(
+    r"\b(?:\d+/\d{4})\s*\)",  # e.g., "22/2026)"
+    re.IGNORECASE,
+)
+_RELATED_DOI_FROM_ERROR = re.compile(
+    r"description refers to a different research DOI:\s*(10\.\d{4,9}/[^\s;]+)",
+    re.IGNORECASE,
+)
+_RELATED_ARTICLE_NUMBER = re.compile(
+    r"\bin article number\s+([A-Za-z0-9]+)",
+    re.IGNORECASE,
+)
+
+
+def is_wiley_toc_cover_wrapper(title: str, doi: str) -> bool:
+    """Return True when the title/DOI pattern indicates a Wiley TOC, cover, or issue entry."""
+    if not (doi or "").lower().startswith("10.1002/"):
+        return False
+    title_text = title or ""
+    if _WILEY_JOURNAL_SUFFIX.search(title_text):
+        return True
+    if _WILEY_ISSUE_PATTERN.search(title_text):
+        return True
+    return False
+
+
+def extract_related_doi_from_errors(errors: list[str]) -> str:
+    """Extract a related research DOI from candidate error strings.
+
+    Looks for the pattern emitted by ``_reject_linked_article_blurb``:
+    ``description refers to a different research DOI: 10.xxxx/...``
+    """
+    for error in errors:
+        match = _RELATED_DOI_FROM_ERROR.search(error)
+        if match:
+            return match.group(1).rstrip(".,;)")
+    return ""
+
+
+def extract_article_number_from_text(text: str) -> str:
+    """Extract an article number from blurb text like 'In article number e70892'."""
+    match = _RELATED_ARTICLE_NUMBER.search(text or "")
+    return match.group(1) if match else ""
