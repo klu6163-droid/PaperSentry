@@ -27,10 +27,13 @@ from .time_utils import day_bounds_local_naive, now_local_naive
 BASE_DIR = Path(__file__).parent
 TEMPLATES_DIR = BASE_DIR / "templates"
 STATIC_DIR = BASE_DIR / "static"
+TOC_IMAGES_DIR = settings.DB_PATH.parent / "toc_images"
+TOC_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
 
 # FastAPI app
 app = FastAPI(title="PaperSentry", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/toc-images", StaticFiles(directory=str(TOC_IMAGES_DIR)), name="toc-images")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 

@@ -32,6 +32,7 @@ def main():
         print("  debug-abstracts   调试摘要抽取（--limit N 或 --article-id N 单篇深度调试）")
         print("  translate-summaries  批量补齐摘要中文翻译（需配置翻译大模型）")
         print("  discover-toc  从公开图片 CDN 验证并补齐缺失 TOC")
+        print("  discover-aaas-toc  从 Europe PMC 补齐单个 AAAS RSS 的首图（默认 dry-run）")
         print("  serve          启动本地 Web UI")
         print("  export         导出文章、用户行为和偏好数据")
         print("  reset-db       重置数据库")
@@ -274,6 +275,37 @@ def main():
         from .parser import backfill_remote_toc_images
         backfill_remote_toc_images(limit=limit, workers=workers)
 
+    elif command == "discover-aaas-toc":
+        limit = 10
+        feed_id = None
+        workers = 2
+        batch_size = 10
+        dry_run = True
+        for i, arg in enumerate(sys.argv):
+            if arg == "--limit" and i + 1 < len(sys.argv):
+                limit = int(sys.argv[i + 1])
+            elif arg == "--feed-id" and i + 1 < len(sys.argv):
+                feed_id = int(sys.argv[i + 1])
+            elif arg == "--workers" and i + 1 < len(sys.argv):
+                workers = int(sys.argv[i + 1])
+            elif arg == "--batch-size" and i + 1 < len(sys.argv):
+                batch_size = int(sys.argv[i + 1])
+            elif arg == "--apply":
+                dry_run = False
+            elif arg == "--dry-run":
+                dry_run = True
+        if feed_id is None:
+            print("[ERROR] 请指定 --feed-id")
+            return
+        from .abstract_workflow import print_json_report
+        from .toc_workflow import backfill_aaas_toc_images
+        print_json_report(backfill_aaas_toc_images(
+            feed_id=feed_id,
+            limit=limit,
+            dry_run=dry_run,
+            workers=workers,
+            batch_size=batch_size,
+        ))
     elif command == "serve":
         from .db import init_db
         init_db()
