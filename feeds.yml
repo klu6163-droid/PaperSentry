@@ -1,0 +1,207 @@
+feeds:
+  - title: "Proceedings of the National Academy of Sciences current issue"
+    category: "PNAS"
+    url: "https://www.pnas.org/rss/current.xml"
+    html_url: "https://www.pnas.org/"
+
+  - title: "Nature Chemistry"
+    category: "Nature Portfolio"
+    url: "https://www.nature.com/nchem/journal/vaop/ncurrent/rss.rdf"
+    html_url: "https://www.nature.com/nchem/current_issue/"
+
+  - title: "Recent Articles in Phys. Rev. E"
+    category: "APS Physics"
+    url: "http://feeds.aps.org/rss/recent/pre.xml"
+    html_url: "http://pre.aps.org/"
+
+  - title: "Recent Articles in Phys. Rev. B"
+    category: "APS Physics"
+    url: "https://feeds.aps.org/rss/recent/prb.xml"
+    html_url: "http://journals.aps.org/prb/"
+
+  - title: "Recent Articles in Phys. Rev. A"
+    category: "APS Physics"
+    url: "https://feeds.aps.org/rss/recent/pra.xml"
+    html_url: "http://journals.aps.org/pra/"
+
+  - title: "Recent Articles in Phys. Rev. Lett."
+    category: "APS Physics"
+    url: "https://feeds.aps.org/rss/recent/prl.xml"
+    html_url: "http://journals.aps.org/prl/"
+
+  - title: "Physics - spotlighting exceptional research"
+    category: "APS Physics"
+    url: "http://feeds.aps.org/rss/recent/physics.xml"
+    html_url: "http://physics.aps.org/"
+
+  - title: "Molecular Pharmaceutics: Latest Articles (ACS Publications)"
+    category: "ACS Publications"
+    url: "https://pubs.acs.org/action/showFeed?type=axatoc&feed=rss&jc=mpohbp"
+    html_url: "https://pubs.acs.org/?af=R"
+    fallback:
+      provider: "crossref"
+      issn: "1543-8392"
+
+  - title: "Macromolecules: Latest Articles (ACS Publications)"
+    category: "ACS Publications"
+    url: "https://pubs.acs.org/action/showFeed?type=axatoc&feed=rss&jc=mamobx"
+    html_url: "https://pubs.acs.org/?af=R"
+    fallback:
+      provider: "crossref"
+      issn: "1520-5835"
+
+  - title: "ACS Materials Letters: Latest Articles (ACS Publications)"
+    category: "ACS Publications"
+    url: "https://pubs.acs.org/action/showFeed?type=axatoc&feed=rss&jc=amlcef"
+    html_url: "https://pubs.acs.org/?af=R"
+    fallback:
+      provider: "crossref"
+      issn: "2639-4979"
+
+  - title: "ACS Macro Letters: Latest Articles (ACS Publications)"
+    category: "ACS Publications"
+    url: "https://pubs.acs.org/action/showFeed?type=axatoc&feed=rss&jc=amlccd"
+    html_url: "https://pubs.acs.org/?af=R"
+    fallback:
+      provider: "crossref"
+      issn: "2161-1653"
+
+  - title: "Journal of the American Chemical Society: Latest Articles (ACS Publications)"
+    category: "ACS Publications"
+    url: "https://pubs.acs.org/action/showFeed?type=axatoc&feed=rss&jc=jacsat"
+    html_url: "https://pubs.acs.org/?af=R"
+    fallback:
+      provider: "crossref"
+      issn: "1520-5126"
+
+  - title: "JACS Au: Latest Articles (ACS Publications)"
+    category: "ACS Publications"
+    url: "https://pubs.acs.org/action/showFeed?type=axatoc&feed=rss&jc=jaaucr"
+    html_url: "https://pubs.acs.org/?af=R"
+    fallback:
+      provider: "crossref"
+      issn: "2691-3704"
+
+  - title: "ACS Physical Chemistry Au: Latest Articles (ACS Publications)"
+    category: "ACS Publications"
+    url: "https://pubs.acs.org/action/showFeed?type=axatoc&feed=rss&jc=apcach"
+    html_url: "https://pubs.acs.org/?af=R"
+    fallback:
+      provider: "crossref"
+      issn: "2694-2445"
+
+  - title: "ACS Nano: Latest Articles (ACS Publications)"
+    category: "ACS Publications"
+    url: "https://pubs.acs.org/action/showFeed?type=axatoc&feed=rss&jc=ancac3"
+    html_url: "https://pubs.acs.org/?af=R"
+    fallback:
+      provider: "crossref"
+      issn: "1936-086X"
+
+  - title: "Biomacromolecules: Latest Articles (ACS Publications)"
+    category: "ACS Publications"
+    url: "https://feeds.feedburner.com/acs/bomaf6"
+    html_url: "https://pubs.acs.org/"
+    fallback:
+      provider: "crossref"
+      issn: "1526-4602"
+
+  - title: "AAAS: Science Advances: Table of Contents"
+    category: "AAAS Science"
+    url: "https://www.science.org/action/showFeed?type=etoc&feed=rss&jc=sciadv"
+    html_url: "https://www.science.org/action/showFeed?type=etoc&feed=rss&jc=sciadv"
+
+  - title: "ScienceDirect Publication: Matter"
+    category: "ScienceDirect and Cell Press"
+    url: "https://rss.sciencedirect.com/publication/science/25902385"
+    html_url: "https://rss.sciencedirect.com/publication/science/25902385"
+
+  - title: "ScienceDirect Publication: Energy Storage Materials"
+    category: "ScienceDirect and Cell Press"
+    url: "https://rss.sciencedirect.com/publication/science/24058297"
+    html_url: "https://www.sciencedirect.com/journal/energy-storage-materials"
+
+  - title: "ScienceDirect Publication: Nano Energy"
+    category: "ScienceDirect and Cell Press"
+    url: "https://rss.sciencedirect.com/publication/science/22112855"
+    html_url: "http://www.sciencedirect.com"
+
+  - title: "ScienceDirect Publication: Chem"
+    category: "ScienceDirect and Cell Press"
+    url: "https://rss.sciencedirect.com/publication/science/24519294"
+    html_url: "https://www.sciencedirect.com/journal/chem"
+
+  - title: "ScienceDirect Publication: Materials Today"
+    category: "ScienceDirect and Cell Press"
+    url: "https://rss.sciencedirect.com/publication/science/13697021"
+    html_url: "http://www.sciencedirect.com"
+
+  - title: "ScienceDirect Publication: Joule"
+    category: "ScienceDirect and Cell Press"
+    url: "https://rss.sciencedirect.com/publication/science/25424351"
+    html_url: "https://www.sciencedirect.com/journal/joule"
+
+  - title: "ScienceDirect Publication: Progress in Polymer Science"
+    category: "ScienceDirect and Cell Press"
+    url: "https://rss.sciencedirect.com/publication/science/00796700"
+    html_url: "http://www.sciencedirect.com"
+
+  - title: "RSC - Energy Environ. Sci. latest articles"
+    category: "RSC"
+    url: "http://feeds.rsc.org/rss/ee"
+    html_url: "http://pubs.rsc.org/en/Journals/Journal/EE"
+
+  - title: "Wiley: Angewandte Chemie International Edition: Table of Contents"
+    category: "Wiley"
+    url: "https://onlinelibrary.wiley.com/feed/15213773/most-recent"
+    html_url: "https://onlinelibrary.wiley.com/journal/15213773?af=R"
+
+  - title: "Wiley: InfoMat: Table of Contents"
+    category: "Wiley"
+    url: "https://onlinelibrary.wiley.com/feed/25673165/most-recent"
+    html_url: "https://onlinelibrary.wiley.com/journal/25673165?af=R"
+
+  - title: "Wiley: Advanced Energy Materials: Table of Contents"
+    category: "Wiley"
+    url: "https://onlinelibrary.wiley.com/feed/16146840/most-recent"
+    html_url: "https://onlinelibrary.wiley.com/journal/16146840?af=R"
+
+  - title: "Nature Electronics"
+    category: "Nature Portfolio"
+    url: "https://www.nature.com/natelectron.rss"
+    html_url: "http://feeds.nature.com/natelectron/rss/current"
+
+  - title: "Nature Nanotechnology"
+    category: "Nature Portfolio"
+    url: "https://www.nature.com/nnano.rss"
+    html_url: "http://feeds.nature.com/nnano/rss/current"
+
+  - title: "Nature Energy"
+    category: "Nature Portfolio"
+    url: "https://www.nature.com/nenergy.rss"
+    html_url: "http://feeds.nature.com/nenergy/rss/current"
+
+  - title: "Nature Materials"
+    category: "Nature Portfolio"
+    url: "https://www.nature.com/nmat.rss"
+    html_url: "http://feeds.nature.com/nmat/rss/current"
+
+  - title: "Nature Communications"
+    category: "Nature Portfolio"
+    url: "https://www.nature.com/ncomms.rss"
+    html_url: "http://feeds.nature.com/ncomms/rss/current"
+
+  - title: "Nature Reviews Materials"
+    category: "Nature Portfolio"
+    url: "https://www.nature.com/natrevmats.rss"
+    html_url: "http://feeds.nature.com/natrevmats/rss/current"
+
+  - title: "Wiley: Advanced Functional Materials: Table of Contents"
+    category: "Wiley"
+    url: "https://onlinelibrary.wiley.com/feed/16163028/most-recent"
+    html_url: "https://onlinelibrary.wiley.com/journal/16163028?af=R"
+
+  - title: "Wiley: Advanced Materials: Table of Contents"
+    category: "Wiley"
+    url: "https://onlinelibrary.wiley.com/feed/15214095/most-recent"
+    html_url: "https://www.onlinelibrary.wiley.com/journal/15214095?af=R"

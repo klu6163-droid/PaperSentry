@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "_article_title.html" import render_article_title %}
+{% block title %}忽略文章 - PaperSentry{% endblock %}
+
+{% block content %}
+<header class="page-heading">
+    <div>
+        <h1>忽略文章</h1>
+        <p class="page-description">查看被排除的文献，并在需要时恢复。</p>
+    </div>
+</header>
+
+<div class="list-summary">共 {{ articles|length }} 篇忽略文章</div>
+{% if articles %}
+<div class="article-list editorial-article-list">
+    {% for article in articles %}
+    <article class="article-card ignored">
+        <div class="article-content">
+            <div class="article-header">
+                {{ render_article_title(article) }}
+                <div class="score-column small"><strong>{{ "%.1f"|format(article.final_score) }}</strong><span>总分</span></div>
+            </div>
+            <div class="article-meta">
+                {% if article.feed %}<span>{{ article.feed.title }}</span>{% endif %}
+                {% if article.published_at %}<span>{{ article.published_at.strftime('%Y-%m-%d') }}</span>{% endif %}
+                <span class="status-label ignored">已忽略</span>
+                {% if article.starred %}<span class="status-label starred">已星标</span>{% endif %}
+            </div>
+            <p class="article-summary">{{ article.summary[:220] }}{% if article.summary|length > 220 %}...{% endif %}</p>
+            <div class="article-actions">
+                <button onclick="articleAction({{ article.id }}, 'unignore')" class="action-primary">恢复文章</button>
+                {% if not article.starred %}<button onclick="articleAction({{ article.id }}, 'star')">加入星标</button>{% endif %}
+                <button onclick="articleAction({{ article.id }}, 'relevant')">标记相关</button>
+                <button onclick="articleAction({{ article.id }}, 'irrelevant')">标记不相关</button>
+                <button onclick="openLink({{ article.id }}, '{{ article.link }}')">打开原文</button>
+            </div>
+        </div>
+    </article>
+    {% endfor %}
+</div>
+{% else %}
+<div class="empty-state"><h3>暂无忽略文章</h3><p>被忽略的文献会保留在这里，方便后续恢复。</p></div>
+{% endif %}
+{% endblock %}

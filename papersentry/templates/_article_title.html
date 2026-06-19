@@ -1,0 +1,10 @@
+{% macro render_article_title(article) -%}
+<a href="/article/{{ article.id }}" class="article-title">
+    {% if article.title_zh %}
+    <span class="article-title-zh" lang="zh-CN">{{ article.title_zh }}</span>
+    <span class="article-title-original" lang="en">{{ article.title }}</span>
+    {% else %}
+    <span class="article-title-zh" lang="en">{{ article.title }}</span>
+    {% endif %}
+</a>
+{%- endmacro %}

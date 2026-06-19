@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% block title %}{{ article.title_zh or article.title }} - PaperSentry{% endblock %}
+
+{% block content %}
+<header class="article-page-header">
+    <a href="/feed/{{ article.feed_id }}" class="back-link">返回 {{ feed.title if feed else 'RSS 源' }}</a>
+    <h1>{{ article.title_zh or article.title }}</h1>
+    {% if article.title_zh %}<p class="detail-original-title" lang="en">{{ article.title }}</p>{% endif %}
+    <div class="article-lead-meta">
+        <span>{{ feed.title if feed else 'Unknown' }}</span>
+        {% if article.published_at %}<span>{{ article.published_at.strftime('%Y-%m-%d %H:%M') }}</span>{% endif %}
+        {% if article.doi %}<span>DOI {{ article.doi }}</span>{% endif %}
+    </div>
+    {% if article.first_author %}
+    <div class="article-authors">
+        作者：{{ article.first_author }}{% if article.second_author %} · {{ article.second_author }}{% endif %}{% if article.last_author %} · {{ article.last_author }}{% if article.last_author_is_corresponding %}(疑通讯){% endif %}{% endif %}
+    </div>
+    {% endif %}
+</header>
+
+<div class="article-detail-layout">
+    <article class="article-reading-pane">
+        {% if article.image_url %}
+        <figure class="toc-figure">
+            <img src="{{ article.image_url }}" alt="{{ article.title_zh or article.title }} 的 TOC 图" onerror="this.parentElement.hidden=true">
+            <figcaption>文献 TOC 图</figcaption>
+        </figure>
+        {% endif %}
+
+        <section class="reading-section">
+            <h2>摘要</h2>
+            {% if article.abstract_source %}
+            <p class="meta-note">
+                摘要来源：
+                <span class="source-badge {{ article.abstract_source.split(':')[0] }}">
+                    {% if article.abstract_source.startswith('publisher_selector') %}Publisher selector
+                    {% elif article.abstract_source.startswith('json_ld') %}JSON-LD
+                    {% elif article.abstract_source.startswith('article_meta') %}Article meta
+                    {% elif article.abstract_source == 'trafilatura' %}Trafilatura
+                    {% elif article.abstract_source == 'readability' %}Readability
+                    {% elif article.abstract_source == 'body_abstract_section' %}Article body
+                    {% elif article.abstract_source == 'rss' or article.abstract_source == 'content' or article.abstract_source == 'summary' %}RSS
+                    {% elif article.abstract_source == 'page_description' %}Page description
+                    {% elif article.abstract_source == 'none' %}None
+                    {% elif article.abstract_source == 'error' %}Error
+                    {% else %}{{ article.abstract_source }}
+                    {% endif %}
+                </span>
+            </p>
+            {% endif %}
+            {% if article.abstract_error %}<p class="meta-note warning-text">摘要抓取错误：{{ article.abstract_error[:300] }}</p>{% endif %}
+            {% if article.summary_zh %}
+            <div class="summary-zh">{{ article.summary_zh }}</div>
+            {% endif %}
+            {% if article.summary %}
+            <details class="summary-en-details" open>
+                <summary>英文原文</summary>
+                <div class="summary-text" lang="en">{{ article.summary }}</div>
+            </details>
+            {% elif article.rss_summary %}
+            <div class="summary-rss-fallback">
+                <p class="meta-note">RSS / 页面简介（非完整摘要）</p>
+                <div class="summary-text" lang="en">{{ article.rss_summary }}</div>
+            </div>
+            {% elif not article.summary_zh %}
+            <div class="summary-text unavailable">来源 RSS 与公开网页未提供摘要。</div>
+            {% endif %}
+            {% if article.rss_summary and article.summary and article.rss_summary != article.summary %}
+            <details class="summary-en-details">
+                <summary>RSS 描述</summary>
+                <div class="summary-text" lang="en">{{ article.rss_summary }}</div>
+            </details>
+            {% endif %}
+        </section>
+
+        {% if article.reason %}
+        <section class="reading-section">
+            <h2>推荐理由</h2>
+            <p>{{ article.reason }}</p>
+        </section>
+        {% endif %}
+
+        {% if article.matched_keywords %}
+        <section class="reading-section">
+            <h2>匹配关键词</h2>
+            <div class="keywords-list">
+                {% for kw in article.matched_keywords.split(',') %}
+                <span class="keyword-tag">{{ kw.strip() }}</span>
+                {% endfor %}
+            </div>
+        </section>
+        {% endif %}
+
+        {% if actions %}
+        <details class="detail-disclosure">
+            <summary>操作历史 <span>{{ actions|length }} 条</span></summary>
+            <div class="action-history">
+                {% for action in actions %}
+                <div class="action-item">
+                    <span class="action-time">{{ action.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</span>
+                    <span class="action-type">{{ action.action_type }}</span>
+                    {% if action.action_value %}<span class="action-value">{{ action.action_value }}</span>{% endif %}
+                </div>
+                {% endfor %}
+            </div>
+        </details>
+        {% endif %}
+
+        {% if article.raw_json %}
+        <details class="detail-disclosure">
+            <summary>原始 RSS 信息</summary>
+            <pre class="raw-json">{{ article.raw_json | tojson(indent=2) }}</pre>
+        </details>
+        {% endif %}
+    </article>
+
+    <aside class="article-detail-rail">
+        <section class="score-panel">
+            <span class="score-label">最终评分</span>
+            <strong class="hero-score">{{ "%.1f"|format(article.final_score) }}</strong>
+            <dl class="score-breakdown">
+                <div><dt>相关性</dt><dd>{{ "%.1f"|format(article.relevance_score) }}</dd></div>
+                <div><dt>偏好</dt><dd>{{ "%.1f"|format(article.preference_score) }}</dd></div>
+                <div><dt>期刊权重</dt><dd>{{ "%.1f"|format(article.journal_priority_score) }}</dd></div>
+            </dl>
+        </section>
+
+        <section class="rail-metadata">
+            <h2>文献信息</h2>
+            <dl>
+                <div><dt>来源</dt><dd>{{ feed.title if feed else 'Unknown' }}</dd></div>
+                <div><dt>分类</dt><dd>{{ feed.category if feed else 'Unknown' }}</dd></div>
+                <div><dt>状态</dt><dd>{% if article.status == 'unread' %}未读{% elif article.status == 'read' %}已读{% else %}已忽略{% endif %}{% if article.starred %} · 已星标{% endif %}</dd></div>
+                {% if article.doi %}<div><dt>DOI</dt><dd>{{ article.doi }}</dd></div>{% endif %}
+            </dl>
+        </section>
+
+        <section class="rail-actions">
+            <h2>操作</h2>
+            {% if article.status == 'unread' %}
+            <button onclick="articleAction({{ article.id }}, 'read')" class="btn btn-primary full-width">标记已读</button>
+            {% else %}
+            <button onclick="articleAction({{ article.id }}, 'unread')" class="btn btn-quiet full-width">标记未读</button>
+            {% endif %}
+
+            {% if article.starred %}
+            <button onclick="articleAction({{ article.id }}, 'unstar')" class="btn btn-quiet full-width">取消星标</button>
+            {% else %}
+            <button onclick="articleAction({{ article.id }}, 'star')" class="btn btn-quiet full-width">加入星标</button>
+            {% endif %}
+
+            <button onclick="openLink({{ article.id }}, '{{ article.link }}')" class="btn btn-quiet full-width">打开原文</button>
+
+            {% if article.status != 'ignored' %}
+            <button onclick="articleAction({{ article.id }}, 'ignore')" class="btn btn-text-danger full-width">忽略文章</button>
+            {% else %}
+            <button onclick="articleAction({{ article.id }}, 'unignore')" class="btn btn-quiet full-width">恢复文章</button>
+            {% endif %}
+
+            <div class="feedback-actions">
+                <button onclick="articleAction({{ article.id }}, 'relevant')">标记相关</button>
+                <button onclick="articleAction({{ article.id }}, 'irrelevant')">标记不相关</button>
+            </div>
+        </section>
+    </aside>
+</div>
+{% endblock %}

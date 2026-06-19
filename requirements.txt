@@ -1,0 +1,17 @@
+fastapi
+uvicorn
+jinja2
+sqlalchemy
+pydantic
+python-dotenv
+feedparser
+requests
+beautifulsoup4
+bleach
+markdown
+python-dateutil
+pyyaml
+numpy
+trafilatura
+readability-lxml
+lxml

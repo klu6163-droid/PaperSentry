@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% from "_article_title.html" import render_article_title %}
+{% block title %}今日文献 - PaperSentry{% endblock %}
+
+{% block content %}
+<header class="page-heading dashboard-heading">
+    <div>
+        <h1>今日文献</h1>
+    </div>
+    <div class="heading-actions">
+        {% if stats.last_refresh %}
+        <span class="refresh-note">刷新时间：{{ stats.last_refresh.strftime('%Y-%m-%d %H:%M') }}</span>
+        {% endif %}
+        <button onclick="refreshAll()" class="btn btn-primary">刷新文献</button>
+        <details class="action-menu">
+            <summary class="btn btn-quiet">更多操作</summary>
+            <div class="action-menu-panel">
+                <button onclick="rescoreAll()">重新计算评分</button>
+                <button onclick="generateReport()">生成今日简报</button>
+                <a href="/starred">查看星标文章</a>
+                <a href="/ignored">查看忽略文章</a>
+            </div>
+        </details>
+    </div>
+</header>
+
+<section class="metric-strip primary-metrics" aria-label="核心指标">
+    <div class="metric-item">
+        <span class="metric-label">今日抓取</span>
+        <strong>{{ stats.today_articles }}</strong>
+    </div>
+    <div class="metric-item">
+        <span class="metric-label">未读</span>
+        <strong>{{ stats.unread }}</strong>
+    </div>
+    <div class="metric-item">
+        <span class="metric-label">高相关</span>
+        <strong>{{ stats.high_related }}</strong>
+    </div>
+    <div class="metric-item">
+        <span class="metric-label">星标</span>
+        <strong>{{ stats.starred }}</strong>
+    </div>
+</section>
+
+<section class="metric-strip secondary-metrics" aria-label="次要指标">
+    <div><span>今日发表</span><strong>{{ stats.today_published }}</strong></div>
+    <div><span>已读</span><strong>{{ stats.read }}</strong></div>
+    <div><span>已忽略</span><strong>{{ stats.ignored }}</strong></div>
+    <div><span>RSS 源</span><strong>{{ stats.total_feeds }}</strong></div>
+    <div class="{% if stats.failed_feeds > 0 %}metric-alert{% endif %}"><span>抓取失败</span><strong>{{ stats.failed_feeds }}</strong></div>
+    <div class="{% if stats.limited_feeds_count > 0 %}metric-warning{% endif %}"><span>访问受限</span><strong>{{ stats.limited_feeds_count }}</strong></div>
+</section>
+
+<div class="dashboard-layout">
+    <section class="reading-column">
+        <div class="section-heading">
+            <div>
+                <h2>资料完整推荐 Top 5</h2>
+                <p class="section-note">按总分排序，仅展示摘要和 TOC 均可用的文献</p>
+            </div>
+            <a href="/feeds" class="text-link">查看全部 RSS 源</a>
+        </div>
+
+        {% if stats.top5 %}
+        <ol class="editorial-list">
+            {% for article in stats.top5 %}
+            <li class="editorial-row">
+                <span class="row-index">{{ loop.index }}</span>
+                <a href="/article/{{ article.id }}" class="editorial-toc" aria-label="查看文章详情">
+                    {% if article.image_url %}
+                    <img src="{{ article.image_url }}" alt="{{ article.title_zh or article.title }} 的 TOC 图" loading="lazy" onerror="this.hidden=true; this.nextElementSibling.hidden=false">
+                    <span hidden>TOC 不可用</span>
+                    {% else %}
+                    <span>暂无 TOC</span>
+                    {% endif %}
+                </a>
+                <div class="editorial-main">
+                    {{ render_article_title(article) }}
+                    <div class="article-meta">
+                        {% if article.feed %}<span>{{ article.feed.title }}</span>{% endif %}
+                        {% if article.published_at %}<span>{{ article.published_at.strftime('%Y-%m-%d') }}</span>{% endif %}
+                    </div>
+                    {% if article.summary %}
+                    <p class="editorial-summary">{{ article.summary }}</p>
+                    {% else %}
+                    <p class="editorial-summary unavailable">来源未提供摘要</p>
+                    {% endif %}
+                </div>
+                <div class="score-column">
+                    <strong>{{ "%.1f"|format(article.final_score) }}</strong>
+                    <span>相关度</span>
+                </div>
+                <div class="row-actions">
+                    <button onclick="articleAction({{ article.id }}, 'read')">已读</button>
+                    <button onclick="articleAction({{ article.id }}, 'star')">星标</button>
+                    <button onclick='openLink({{ article.id }}, {{ article.link|tojson }})'>打开</button>
+                </div>
+            </li>
+            {% endfor %}
+        </ol>
+        {% else %}
+        <div class="empty-state">
+            <h3>暂无推荐文章</h3>
+            <p>刷新 RSS 源并重新评分后，推荐会显示在这里。</p>
+        </div>
+        {% endif %}
+    </section>
+
+    <aside class="status-rail">
+        <div class="section-heading compact">
+            <h2>RSS 健康状态</h2>
+            <a href="/feeds" class="text-link">管理</a>
+        </div>
+        <dl class="health-summary">
+            <div><dt>正常或待检查</dt><dd>{{ stats.total_feeds - stats.failed_feeds - stats.limited_feeds_count }}</dd></div>
+            <div><dt>抓取失败</dt><dd class="danger-text">{{ stats.failed_feeds }}</dd></div>
+            <div><dt>访问受限</dt><dd class="warning-text">{{ stats.limited_feeds_count }}</dd></div>
+            <div class="total"><dt>总计</dt><dd>{{ stats.total_feeds }}</dd></div>
+        </dl>
+
+        {% if stats.error_feeds or stats.limited_feeds %}
+        <div class="rail-section">
+            <h3>需要处理</h3>
+            <div class="rail-event-list">
+                {% for feed in stats.error_feeds %}
+                <div class="rail-event danger">
+                    <div><strong>{{ feed.title }}</strong><span>{{ feed.last_error[:55] }}</span></div>
+                    <button onclick="refreshFeed({{ feed.id }})">重试</button>
+                </div>
+                {% endfor %}
+                {% for feed in stats.limited_feeds %}
+                <div class="rail-event warning">
+                    <div><strong>{{ feed.title }}</strong><span>{{ feed.last_error[:55] }}</span></div>
+                    <button onclick="refreshFeed({{ feed.id }})">重试</button>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+        {% else %}
+        <div class="rail-empty">所有 RSS 源运行正常。</div>
+        {% endif %}
+    </aside>
+</div>
+{% endblock %}

@@ -1,0 +1,49 @@
+{
+  "rsc": {
+    "article_id": 765,
+    "title": "In situ polymerized zwitterionic elastomers for efficient and stable perovskite solar cells",
+    "link": "http://pubs.rsc.org/en/Content/ArticleLanding/2026/EE/D5EE07792C",
+    "summary": "<div><p><img src=\"http://example.test/ga.jpg\" /></p></div><div><i><b>Energy Environ. Sci.</b></i>, 2026, Advance Article<br /><b>DOI</b>: 10.1039/D5EE07792C, Paper</div><div>Wanli Li, Yuheng Li, Arnauld Robert Tapa, Minqiang Liu, Tie Liu, Haibing Xie, Yang Bai, Xiong Li, Zhongqin Xiao, Tao Yu, Zaiwei Wang, Chunxiong Bao, Zhigang Zou<br />A multifunctional zwitterionic additive regulates crystallization, passivates defects, suppresses ion migration and relaxes residual stress in inverted perovskite solar cells, achieving 26.69% certified efficiency and excellent stability.<br />To cite this article before page numbers are assigned, use the DOI form of citation above.<br />The content of this RSS Feed (c) The Royal Society of Chemistry</div>"
+  },
+  "aps": {
+    "article_id": 382,
+    "title": "General approach for partitioning and phase separation in macromolecular coexisting phases",
+    "link": "http://link.aps.org/doi/10.1103/v6nd-87cd",
+    "content": [{
+      "value": "<p>Author(s): Vikki Anand Varma and Alberto Scacchi</p><p>Partitioning of biomaterials in polymeric mixtures is a key phenomenon in cellular environments and industrial applications. The coexistence of polymeric aqueous phases in multicomponent systems has been w…</p><br /><p>[Phys. Rev. E 113, 065414] Published Tue Jun 16, 2026</p>"
+    }]
+  },
+  "pnas": {
+    "article_id": 664,
+    "title": "Persistent trade-offs balance competition and colonization across centuries",
+    "link": "https://www.pnas.org/doi/abs/10.1073/pnas.2534310123?af=R",
+    "summary": "Proceedings of the National Academy of Sciences, Volume 123, Issue 23, June 2026. <br />SignificanceWhen a microbe colonizes a host, it must both establish infection and outcompete other organisms. Short-term experiments show that gains in competitive ability can reduce colonization, but whether microbes resolve these ..."
+  },
+  "wiley": {
+    "article_id": 1485,
+    "title": "Pyroelectric Heterojunction Biointerface for Bacterial Eradication and Bone Regeneration",
+    "link": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adfm.202600077?af=R",
+    "summary": "Advanced Functional Materials, Volume 36, Issue 46, 8 June 2026.",
+    "content": [{
+      "value": "We constructed a PPy-BTO pyroelectric heterojunction biointerface as a short TOC teaser.\n\nABSTRACT\nAlthough pyroelectric materials are widely used in energy conversion, their biomedical potential remains unexplored. Here, a strongly coupled pyroelectric heterojunction was developed to prevent implant-associated infections while enhancing osseointegration. The interface converts thermal fluctuations into transient polarization fields and achieves antibacterial rates exceeding 99%. This work establishes a bioelectronic strategy for bone regeneration."
+    }]
+  },
+  "nature": {
+    "article_id": 608,
+    "title": "Chain entanglements enable regeneration of high-performance thermosets",
+    "link": "https://www.nature.com/articles/s41563-026-02646-y",
+    "summary": "<p>Nature Materials, Published online: 15 June 2026; doi:10.1038/s41563-026-02646-y</p>Dense covalent networks enhance mechanical properties in thermoset materials but hinder recyclability. Glassy thermosets with load-bearing capacity driven by chain entanglements are shown."
+  },
+  "sciencedirect": {
+    "article_id": 1162,
+    "title": "Grid-like microphase separation of hydrogels for ultra-stable underwater flexible electronics",
+    "link": "https://www.sciencedirect.com/science/article/pii/S2590238526000706?dgcid=rss_sd_all",
+    "summary": "<p>Publication date: 6 May 2026</p><p><b>Source:</b> Matter, Volume 9, Issue 5</p><p>Author(s): Rubin He, Xiuwen Zheng, Yunfei Zhang, Conghui Yuan, Yiting Xu, Birong Zeng, Lizong Dai</p>"
+  },
+  "crossref_jats": {
+    "article_id": 38,
+    "title": "Architecting bioinspired nanocrystalline domains for robust cellulose photonic hydrogels",
+    "doi": "10.1126/sciadv.aed8263",
+    "abstract": "<jats:p>We report cellulose nanocrystals with aligned β-sheet-like domains and π–π interactions. The hydrogel reaches a toughness of 156.2 MJ m−3 at 25 °C while retaining FeCl4− and PEDOT:PSS notation. These results establish a scalable route to transparent load-bearing photonic materials.</jats:p>"
+  }
+}

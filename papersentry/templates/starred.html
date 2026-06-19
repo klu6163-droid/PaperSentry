@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_article_title.html" import render_article_title %}
+{% block title %}星标文章 - PaperSentry{% endblock %}
+
+{% block content %}
+<header class="page-heading">
+    <div>
+        <h1>星标文章</h1>
+        <p class="page-description">集中管理准备继续阅读和引用的文献。</p>
+    </div>
+    <div class="segmented-control compact">
+        <a href="/starred?sort=time" class="{% if sort == 'time' %}active{% endif %}">按时间</a>
+        <a href="/starred?sort=score" class="{% if sort == 'score' %}active{% endif %}">按分数</a>
+    </div>
+</header>
+
+<div class="list-summary">共 {{ articles|length }} 篇星标文章</div>
+{% if articles %}
+<div class="article-list editorial-article-list">
+    {% for article in articles %}
+    <article class="article-card starred">
+        <div class="article-content">
+            <div class="article-header">
+                {{ render_article_title(article) }}
+                <div class="score-column small"><strong>{{ "%.1f"|format(article.final_score) }}</strong><span>总分</span></div>
+            </div>
+            <div class="article-meta">
+                {% if article.feed %}<span>{{ article.feed.title }}</span>{% endif %}
+                {% if article.published_at %}<span>{{ article.published_at.strftime('%Y-%m-%d') }}</span>{% endif %}
+                {% if article.doi %}<span>DOI {{ article.doi }}</span>{% endif %}
+                <span class="status-label {{ article.status }}">{% if article.status == 'unread' %}未读{% elif article.status == 'read' %}已读{% else %}已忽略{% endif %}</span>
+            </div>
+            <p class="article-summary abstract-preview">{{ article.summary }}</p>
+            <div class="article-actions">
+                <button onclick="articleAction({{ article.id }}, 'unstar')">取消星标</button>
+                {% if article.status == 'unread' %}<button onclick="articleAction({{ article.id }}, 'read')" class="action-primary">标记已读</button>{% endif %}
+                <button onclick="openLink({{ article.id }}, '{{ article.link }}')">打开原文</button>
+            </div>
+        </div>
+    </article>
+    {% endfor %}
+</div>
+{% else %}
+<div class="empty-state"><h3>暂无星标文章</h3><p>在文章列表中加入星标后，会显示在这里。</p></div>
+{% endif %}
+{% endblock %}

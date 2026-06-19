@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}每日简报 - PaperSentry{% endblock %}
+
+{% block content %}
+<header class="page-heading">
+    <div>
+        <h1>每日文献简报</h1>
+        {% if latest_report %}<p class="page-description">当前显示 {{ latest_report }} 的报告。</p>{% endif %}
+    </div>
+    <button onclick="generateReport()" class="btn btn-primary">生成今日报告</button>
+</header>
+
+{% if reports %}
+<nav class="report-selector" aria-label="选择报告日期">
+    <span>报告日期</span>
+    <div>
+        {% for date in reports %}
+        <a href="/api/daily-report/{{ date }}" class="report-date {% if date == latest_report %}active{% endif %}" onclick="loadReport('{{ date }}', event)">{{ date }}</a>
+        {% endfor %}
+    </div>
+</nav>
+{% endif %}
+
+<article class="report-content" id="report-content">
+    {% if report_html %}
+        {{ report_html | safe }}
+    {% else %}
+        <div class="empty-state"><h3>暂无报告</h3><p>生成今日报告后，内容会显示在这里。</p></div>
+    {% endif %}
+</article>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function loadReport(date, event) {
+    event.preventDefault();
+    try {
+        const resp = await fetch(`/api/daily-report/${date}`);
+        if (!resp.ok) throw new Error('无法加载报告');
+        const data = await resp.json();
+        document.getElementById('report-content').innerHTML = data.html;
+        document.querySelectorAll('.report-date').forEach(el => el.classList.remove('active'));
+        event.currentTarget.classList.add('active');
+        showToast(`已加载 ${data.date} 的报告`);
+    } catch (error) {
+        showToast(error.message, 'error');
+    }
+}
+</script>
+{% endblock %}

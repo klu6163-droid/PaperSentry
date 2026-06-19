@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}偏好管理 - PaperSentry{% endblock %}
+
+{% block content %}
+<header class="page-heading">
+    <div>
+        <h1>偏好管理</h1>
+        <p class="page-description">系统根据已读、忽略、星标和相关性反馈持续调整推荐权重。</p>
+    </div>
+    <button onclick="exportPreferences()" class="btn btn-quiet">导出 JSON</button>
+</header>
+
+<div class="preference-explainer">
+    <p><strong>正权重</strong>代表更倾向推荐，<strong>负权重</strong>代表降低排序。</p>
+    <span>共 {{ profiles|length }} 个已学习特征</span>
+</div>
+
+{% if profiles %}
+<div class="table-scroll">
+    <table class="pref-table">
+        <thead>
+            <tr>
+                <th>特征</th>
+                <th>类型</th>
+                <th>权重</th>
+                <th>反馈</th>
+                <th>更新时间</th>
+                <th>操作</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for p in profiles %}
+            <tr>
+                <td class="feature-name">{{ p.feature }}</td>
+                <td>
+                    {% if p.feature.startswith('keyword:') %}<span class="feature-tag">关键词</span>
+                    {% elif p.feature.startswith('feed:') %}<span class="feature-tag">来源</span>
+                    {% elif p.feature.startswith('category:') %}<span class="feature-tag">分类</span>
+                    {% else %}<span class="feature-tag">其他</span>{% endif %}
+                </td>
+                <td class="weight {% if p.weight > 0 %}positive{% elif p.weight < 0 %}negative{% endif %}">{{ "%+.2f"|format(p.weight) }}</td>
+                <td><span class="positive-text">{{ p.positive_count }} 正向</span><span class="feedback-divider">/</span><span class="negative-text">{{ p.negative_count }} 负向</span></td>
+                <td>{{ p.updated_at.strftime('%m-%d %H:%M') if p.updated_at else '-' }}</td>
+                <td class="table-actions">
+                    <button onclick="adjustWeight('{{ p.feature }}', 1.0)">提高</button>
+                    <button onclick="adjustWeight('{{ p.feature }}', -1.0)">降低</button>
+                    <button onclick="resetWeight('{{ p.feature }}')">重置</button>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<div class="empty-state"><h3>暂无偏好数据</h3><p>开始阅读并反馈文章后，系统会自动学习。</p></div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+function adjustWeight(feature, delta) {
+    const encoded = encodeURIComponent(feature);
+    postAction(`/api/preference/${encoded}/adjust`, {delta}, '偏好权重已更新');
+}
+
+async function resetWeight(feature) {
+    if (await askConfirmation('重置该特征的学习权重？')) {
+        const encoded = encodeURIComponent(feature);
+        postAction(`/api/preference/${encoded}/reset`, {}, '偏好权重已重置');
+    }
+}
+
+function exportPreferences() {
+    window.open('/api/export/preferences', '_blank', 'noopener');
+}
+</script>
+{% endblock %}

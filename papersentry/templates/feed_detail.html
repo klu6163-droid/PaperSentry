@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% from "_article_title.html" import render_article_title %}
+{% block title %}{{ feed.title }} - PaperSentry{% endblock %}
+
+{% block content %}
+<header class="page-heading feed-page-heading">
+    <div>
+        <a href="/feeds" class="back-link">返回 RSS 源</a>
+        <div class="title-line">
+            <h1>{{ feed.title }}</h1>
+            <span class="feed-category">{{ feed.category }}</span>
+        </div>
+        <a href="{{ feed.url }}" target="_blank" rel="noopener" class="source-url">{{ feed.url }}</a>
+    </div>
+    <div class="heading-actions">
+        {% if feed.last_checked_at %}<span class="refresh-note">刷新时间：{{ feed.last_checked_at.strftime('%Y-%m-%d %H:%M') }}</span>{% endif %}
+        <button onclick="rescoreFeed({{ feed.id }})" class="btn btn-quiet">重新评分</button>
+        <button onclick="refreshFeed({{ feed.id }})" class="btn btn-primary">刷新来源</button>
+    </div>
+</header>
+
+{% if feed.last_error %}
+<div class="inline-notice {% if error_info and error_info.is_limited %}warning{% else %}danger{% endif %}">
+    <strong>{% if error_info and error_info.is_limited %}访问受限{% else %}最近抓取失败{% endif %}</strong>
+    <span>{% if error_info and error_info.is_limited %}{{ error_info.message }}{% else %}{{ feed.last_error }}{% endif %}</span>
+    {% if fallback and fallback.provider == 'crossref' %}<span>已启用 Crossref 元数据回退。</span>{% endif %}
+</div>
+{% endif %}
+
+<section class="metric-strip feed-metrics" aria-label="来源文章统计">
+    <div><span>总文章</span><strong>{{ stats.total }}</strong></div>
+    <div><span>未读</span><strong>{{ stats.unread }}</strong></div>
+    <div><span>已读</span><strong>{{ stats.read }}</strong></div>
+    <div><span>忽略</span><strong>{{ stats.ignored }}</strong></div>
+    <div><span>星标</span><strong>{{ stats.starred }}</strong></div>
+</section>
+
+<div class="feed-toolbar">
+    <div class="toolbar-section filter-group" aria-label="筛选文章">
+        <span class="toolbar-label">筛选</span>
+        <div class="segmented-control">
+            <a href="/feed/{{ feed.id }}?filter=all&sort={{ sort }}" class="{% if filter == 'all' %}active{% endif %}">全部</a>
+            <a href="/feed/{{ feed.id }}?filter=unread&sort={{ sort }}" class="{% if filter == 'unread' %}active{% endif %}">未读</a>
+            <a href="/feed/{{ feed.id }}?filter=read&sort={{ sort }}" class="{% if filter == 'read' %}active{% endif %}">已读</a>
+            <a href="/feed/{{ feed.id }}?filter=ignored&sort={{ sort }}" class="{% if filter == 'ignored' %}active{% endif %}">忽略</a>
+            <a href="/feed/{{ feed.id }}?filter=starred&sort={{ sort }}" class="{% if filter == 'starred' %}active{% endif %}">星标</a>
+            <a href="/feed/{{ feed.id }}?filter=high&sort={{ sort }}" class="{% if filter == 'high' %}active{% endif %}">高相关</a>
+            <a href="/feed/{{ feed.id }}?filter=medium&sort={{ sort }}" class="{% if filter == 'medium' %}active{% endif %}">中相关</a>
+            <a href="/feed/{{ feed.id }}?filter=low&sort={{ sort }}" class="{% if filter == 'low' %}active{% endif %}">低相关</a>
+            <a href="/feed/{{ feed.id }}?filter=with_toc&sort={{ sort }}" class="{% if filter == 'with_toc' %}active{% endif %}">有 TOC</a>
+        </div>
+    </div>
+    <div class="toolbar-section sort-group" aria-label="文章排序">
+        <span class="toolbar-label">排序</span>
+        <div class="segmented-control compact">
+            <a href="/feed/{{ feed.id }}?filter={{ filter }}&sort=newest" class="{% if sort == 'newest' %}active{% endif %}">最新</a>
+            <a href="/feed/{{ feed.id }}?filter={{ filter }}&sort=score" class="{% if sort == 'score' %}active{% endif %}">总分</a>
+            <a href="/feed/{{ feed.id }}?filter={{ filter }}&sort=relevance" class="{% if sort == 'relevance' %}active{% endif %}">相关性</a>
+        </div>
+    </div>
+    <details class="action-menu toolbar-menu">
+        <summary class="btn btn-quiet">批量操作</summary>
+        <div class="action-menu-panel align-right">
+            <button onclick="bulkAction({{ feed.id }}, 'bulk_mark_read')">全部标记已读</button>
+            <button class="danger-text" onclick="bulkAction({{ feed.id }}, 'bulk_ignore_unread')">忽略全部未读</button>
+        </div>
+    </details>
+</div>
+
+<div class="list-summary">当前显示 {{ articles|length }} 篇文章</div>
+
+{% if articles %}
+<div class="article-list editorial-article-list">
+    {% for article in articles %}
+    <article class="article-card {% if article.status == 'ignored' %}ignored{% endif %} {% if article.starred %}starred{% endif %}">
+        {% if article.image_url %}
+        <div class="article-image">
+            <img src="{{ article.image_url }}" alt="{{ article.title_zh or article.title }} 的 TOC 图" loading="lazy" onerror="this.parentElement.hidden=true">
+        </div>
+        {% endif %}
+        <div class="article-content">
+            <div class="article-header">
+                {{ render_article_title(article) }}
+                <div class="score-column small">
+                    <strong>{{ "%.1f"|format(article.final_score) }}</strong>
+                    <span>总分</span>
+                </div>
+            </div>
+            <div class="article-meta">
+                <span>{{ feed.category }}</span>
+                {% if article.published_at %}<span>{{ article.published_at.strftime('%Y-%m-%d') }}</span>{% endif %}
+                {% if article.doi %}<span>DOI {{ article.doi }}</span>{% endif %}
+                <span class="status-label {{ article.status }}">{% if article.status == 'unread' %}未读{% elif article.status == 'read' %}已读{% else %}已忽略{% endif %}</span>
+                {% if article.starred %}<span class="status-label starred">已星标</span>{% endif %}
+            </div>
+            <div class="article-scores">
+                <span>相关性 {{ "%.1f"|format(article.relevance_score) }}</span>
+                <span>偏好 {{ "%.1f"|format(article.preference_score) }}</span>
+                <span>期刊 {{ "%.1f"|format(article.journal_priority_score) }}</span>
+            </div>
+            {% if article.reason %}<p class="article-reason">{{ article.reason[:160] }}</p>{% endif %}
+            {% if article.summary %}
+            <p class="article-summary abstract-preview">{{ article.summary }}</p>
+            {% elif article.rss_summary %}
+            <p class="article-summary abstract-preview rss-only">{{ article.rss_summary }}</p>
+            {% else %}
+            <p class="article-summary unavailable">来源未提供摘要</p>
+            {% endif %}
+            {% if article.abstract_source %}
+            <span class="source-badge-inline {{ article.abstract_source.split(':')[0] }}">
+                {% if article.abstract_source.startswith('publisher_selector') %}Publisher
+                {% elif article.abstract_source.startswith('json_ld') %}JSON-LD
+                {% elif article.abstract_source.startswith('article_meta') %}Meta
+                {% elif article.abstract_source == 'trafilatura' %}Trafilatura
+                {% elif article.abstract_source == 'readability' %}Readability
+                {% elif article.abstract_source == 'body_abstract_section' %}Body
+                {% elif article.abstract_source in ('rss', 'content', 'summary') %}RSS
+                {% elif article.abstract_source == 'page_description' %}Desc
+                {% elif article.abstract_source == 'none' %}None
+                {% else %}{{ article.abstract_source[:12] }}
+                {% endif %}
+            </span>
+            {% endif %}
+            <div class="article-actions">
+                {% if article.status == 'unread' %}
+                <button onclick="articleAction({{ article.id }}, 'read')" class="action-primary">标记已读</button>
+                {% else %}
+                <button onclick="articleAction({{ article.id }}, 'unread')">标记未读</button>
+                {% endif %}
+                {% if article.starred %}
+                <button onclick="articleAction({{ article.id }}, 'unstar')">取消星标</button>
+                {% else %}
+                <button onclick="articleAction({{ article.id }}, 'star')">星标</button>
+                {% endif %}
+                <button onclick="openLink({{ article.id }}, '{{ article.link }}')">打开原文</button>
+                <details class="inline-menu">
+                    <summary>更多</summary>
+                    <div>
+                        {% if article.status != 'ignored' %}<button onclick="articleAction({{ article.id }}, 'ignore')">忽略</button>{% else %}<button onclick="articleAction({{ article.id }}, 'unignore')">恢复</button>{% endif %}
+                        <button onclick="articleAction({{ article.id }}, 'relevant')">标记相关</button>
+                        <button onclick="articleAction({{ article.id }}, 'irrelevant')">标记不相关</button>
+                    </div>
+                </details>
+            </div>
+        </div>
+    </article>
+    {% endfor %}
+</div>
+{% else %}
+<div class="empty-state"><h3>暂无文章</h3><p>调整筛选条件或刷新该 RSS 源。</p></div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,26 @@
+# Local secrets and machine-specific settings
+.env
+.claude/
+
+# Python runtime and environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# PaperSentry runtime data
+data/*
+!data/.gitkeep
+
+# Generated reports
+reports/**/*.md
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

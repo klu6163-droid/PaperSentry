@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}RSS 源 - PaperSentry{% endblock %}
+
+{% block content %}
+<header class="page-heading">
+    <div>
+        <h1>RSS 源</h1>
+        <p class="page-description">查看各期刊来源的更新、文章状态与抓取健康度。</p>
+    </div>
+    <div class="heading-actions">
+        <button onclick="rescoreAll()" class="btn btn-quiet">重新评分</button>
+        <button onclick="refreshAll()" class="btn btn-primary">刷新全部</button>
+    </div>
+</header>
+
+<section class="feed-directory" aria-label="RSS 源列表">
+    <div class="directory-header">
+        <span>来源</span>
+        <span>文章状态</span>
+        <span>抓取状态</span>
+        <span>操作</span>
+    </div>
+    {% for item in feed_stats %}
+    <article class="feed-row">
+        <div class="feed-identity">
+            <a href="/feed/{{ item.feed.id }}" class="feed-name">{{ item.feed.title }}</a>
+            <span class="feed-category">{{ item.feed.category }}</span>
+        </div>
+        <dl class="feed-counts">
+            <div><dt>未读</dt><dd>{{ item.stats.unread }}</dd></div>
+            <div><dt>已读</dt><dd>{{ item.stats.read }}</dd></div>
+            <div><dt>忽略</dt><dd>{{ item.stats.ignored }}</dd></div>
+            <div><dt>星标</dt><dd>{{ item.stats.starred }}</dd></div>
+            <div><dt>TOC</dt><dd>{{ item.stats.with_toc }}</dd></div>
+        </dl>
+        <div class="feed-health">
+            {% if item.feed.last_error %}
+                {% if item.error_info and item.error_info.is_limited %}
+                <span class="status-text warning-text">访问受限</span>
+                <small>{{ item.error_info.message }}</small>
+                {% else %}
+                <span class="status-text danger-text">抓取失败</span>
+                <small>{{ item.feed.last_error[:70] }}</small>
+                {% endif %}
+            {% else %}
+            <span class="status-text success-text">运行正常</span>
+            {% endif %}
+            {% if item.feed.last_checked_at %}
+            <small>检查于 {{ item.feed.last_checked_at.strftime('%m-%d %H:%M') }}</small>
+            {% endif %}
+            {% if item.fallback and item.fallback.provider == 'crossref' %}
+            <small class="success-text">已配置 Crossref 回退</small>
+            {% endif %}
+        </div>
+        <div class="feed-row-actions">
+            <a href="/feed/{{ item.feed.id }}" class="text-link">打开</a>
+            <button onclick="refreshFeed({{ item.feed.id }})">刷新</button>
+            <button onclick="rescoreFeed({{ item.feed.id }})">评分</button>
+        </div>
+    </article>
+    {% endfor %}
+</section>
+{% endblock %}

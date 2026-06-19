@@ -1,0 +1,183 @@
+# PaperSentry 打分配置
+#
+# 换研究方向时改这一个文件即可，无需动代码。
+# 改完运行 `python -m papersentry score` 重算全部分数。
+
+# final_score 三维度加权系数。
+# final = relevance_weight * relevance
+#       + preference_weight * preference
+#       + journal_priority_weight * journal_priority
+#
+# relevance 命中一堆高关键词可达 +50，量纲远大于其它两者，
+# 默认对 preference / journal_priority 放大，避免期刊与偏好被淹没。
+weights:
+  relevance: 1.0
+  preference: 2.0
+  journal_priority: 4.0
+
+# 置信度阈值：final_score 低于此值的文章默认不进每日精华区。
+# 仅用于报告分组，不影响入库与排序。
+recommend_threshold: 5.0
+
+# 高相关关键词命中分（+score_each）。title 中命中再额外加 title_bonus。
+high_keywords:
+  score_each: 5
+  title_bonus: 2
+  items:
+    - polyurethane
+    - TPU
+    - thermoplastic polyurethane
+    - SMPU
+    - shape memory polyurethane
+    - elastomer
+    - conductive elastomer
+    - stretchable electronics
+    - ionogel
+    - ionic gel
+    - hydrogel
+    - conductive hydrogel
+    - PEDOT
+    - PEDOT:PSS
+    - polypyrrole
+    - PANI
+    - PVDF
+    - piezoelectric
+    - protein adsorption
+    - fibronectin
+    - Piezo1
+    - cell membrane potential
+    - biomaterials
+    - biomedical materials
+    - implant
+    - stent
+    - esophageal stent
+    - drug delivery
+    - nanocarrier
+    - photothermal
+    - magnetic hyperthermia
+    - FeCl3            # 修正：原 FeCl4 为笔误，铁应为 FeCl3
+    - ferric chloride
+    - metal chloride
+    - antibacterial
+    - phase separation
+    - microphase separation
+    - SAXS
+    - WAXS
+    - DMA
+    - crystallization
+    - strain-induced crystallization
+    - polymer physics
+    - soft matter
+    - molecular simulation
+    - Monte Carlo
+    - machine learning for polymer materials
+
+# 短语额外加分（命中高相关关键词时再叠加 phrase_bonus）
+high_phrases:
+  bonus: 3
+  items:
+    - microphase separation
+    - shape memory polyurethane
+    - conductive elastomer
+    - stretchable electronics
+    - conductive hydrogel
+    - cell membrane potential
+    - magnetic hyperthermia
+    - strain-induced crystallization
+    - machine learning for polymer materials
+    - esophageal stent
+    - drug delivery nanocarrier
+    - protein adsorption
+    - PEDOT:PSS
+
+# 中相关关键词命中分
+medium_keywords:
+  score_each: 2
+  title_bonus: 1
+  items:
+    - polymer
+    - macromolecule
+    - nanomaterial
+    - biointerface
+    - tissue engineering
+    - adhesive
+    - self-healing
+    - mechanical properties
+    - toughness
+    - resilience
+    - fatigue
+    - ionic conductivity
+    - electronic conductivity
+    - conjugated polymer
+    - perylene
+    - surface charge
+    - zeta potential
+    - inflammation
+    - protein delivery
+    - nucleic acid delivery
+    - biomedical imaging
+    - theranostics
+
+# 低优先级主题惩罚。
+# penalty 直接加到分数（负数）。
+# 仅当文本中没有任何 high_keyword 命中时才生效，避免误杀交叉方向文章。
+# negative_lookahead 字段是可选的额外正则条件，命中则不惩罚。
+low_patterns:
+  - pattern: '\bpharmacokinetic\b'
+    penalty: -5
+  - pattern: '\bclinical trial\b'
+    penalty: -4
+  - pattern: '\borganic synthesis\b(?!.*mechanism)'
+    penalty: -4
+  - pattern: '\bcatalysis\b(?!.*polymer)'
+    penalty: -5
+  - pattern: '\bbattery\b(?!.*polymer|.*flexible)'
+    penalty: -6
+  - pattern: '\blithium[\s-]ion\b(?!.*polymer)'
+    penalty: -6
+  - pattern: '\bphysics theory\b(?!.*soft matter)'
+    penalty: -5
+  - pattern: '\bquantum computing\b'
+    penalty: -8
+  - pattern: '\bcosmology\b'
+    penalty: -8
+  - pattern: '\bastronomy\b'
+    penalty: -8
+
+# 高优先级期刊：feed title 子串匹配（大小写不敏感）→ 期刊分。
+high_priority_journals:
+  "Nature Materials": 3
+  "Nature Chemistry": 3
+  "Nature Nanotechnology": 3
+  "Nature Energy": 3
+  "Nature Electronics": 3
+  "Nature Communications": 2.5
+  "Nature Reviews Materials": 2.5
+  "Advanced Materials": 2.5
+  "Advanced Functional Materials": 2.5
+  "Advanced Energy Materials": 2.5
+  "Angewandte Chemie International Edition": 2.5
+  "JACS": 3
+  "JACS Au": 2.5
+  "ACS Materials Letters": 2.5
+  "ACS Nano": 2.5
+  "ACS Macro Letters": 2.5
+  "Macromolecules": 2.5
+  "Biomacromolecules": 2.5
+  "Matter": 2.5
+  "Joule": 2.5
+  "Science Advances": 2.5
+  "PNAS": 2.5
+  "Proceedings of the National Academy of Sciences": 2.5
+
+# 未命中上述期刊时，按 feed category 给基础分。
+category_scores:
+  "Nature Portfolio": 2.0
+  "ACS Publications": 2.0
+  "AAAS Science": 2.0
+  "Wiley": 1.5
+  "RSC": 1.5
+  "ScienceDirect and Cell Press": 1.5
+  "APS Physics": 1.0
+  "PNAS": 2.0
+default_category_score: 0.5

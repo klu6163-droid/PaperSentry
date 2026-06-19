@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light">
+    <title>{% block title %}PaperSentry{% endblock %}</title>
+    <link rel="stylesheet" href="/static/style.css?v=20260618-4">
+</head>
+<body>
+    <header class="site-header">
+        <div class="header-inner">
+            <a href="/" class="brand" aria-label="PaperSentry 首页">
+                <span class="brand-name">PaperSentry</span>
+                <span class="brand-note">本地科研文献追踪器</span>
+            </a>
+            <button class="mobile-menu-button" type="button" aria-expanded="false" aria-controls="primary-nav" onclick="toggleMobileMenu(this)">菜单</button>
+            <nav class="primary-nav" id="primary-nav" aria-label="主要导航">
+                <a href="/" class="nav-link {% if request.url.path == '/' %}active{% endif %}">文献总览</a>
+                <a href="/feeds" class="nav-link {% if request.url.path.startswith('/feed') %}active{% endif %}">RSS 源</a>
+                <a href="/starred" class="nav-link {% if request.url.path == '/starred' %}active{% endif %}">星标文章</a>
+                <a href="/ignored" class="nav-link {% if request.url.path == '/ignored' %}active{% endif %}">忽略文章</a>
+                <a href="/daily" class="nav-link {% if request.url.path == '/daily' %}active{% endif %}">每日简报</a>
+                <a href="/preferences" class="nav-link {% if request.url.path == '/preferences' %}active{% endif %}">偏好管理</a>
+            </nav>
+        </div>
+    </header>
+
+    <main class="page-shell">
+        {% block content %}{% endblock %}
+    </main>
+
+    <footer class="site-footer">
+        <span>PaperSentry v1.0</span>
+        <span>数据仅保存在本地</span>
+    </footer>
+
+    <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <div class="loading-overlay" id="loading" hidden>
+        <div class="loading-panel" role="status">正在处理，请稍候</div>
+    </div>
+
+    <dialog class="confirm-dialog" id="confirm-dialog">
+        <form method="dialog">
+            <h2>确认操作</h2>
+            <p id="confirm-message"></p>
+            <div class="dialog-actions">
+                <button value="cancel" class="btn btn-quiet">取消</button>
+                <button value="confirm" class="btn btn-danger">确认</button>
+            </div>
+        </form>
+    </dialog>
+
+    <script>
+        function toggleMobileMenu(button) {
+            const nav = document.getElementById('primary-nav');
+            const open = nav.classList.toggle('open');
+            button.setAttribute('aria-expanded', String(open));
+        }
+
+        function setLoading(visible) {
+            document.getElementById('loading').hidden = !visible;
+        }
+
+        function showToast(message, type = 'success') {
+            const region = document.getElementById('toast-region');
+            const toast = document.createElement('div');
+            toast.className = `toast ${type}`;
+            toast.textContent = message;
+            region.appendChild(toast);
+            setTimeout(() => toast.remove(), 3200);
+        }
+
+        function askConfirmation(message) {
+            const dialog = document.getElementById('confirm-dialog');
+            document.getElementById('confirm-message').textContent = message;
+            dialog.showModal();
+            return new Promise((resolve) => {
+                dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), {once: true});
+            });
+        }
+
+        async function postAction(url, formData, successMessage = '操作已完成') {
+            setLoading(true);
+            try {
+                const resp = await fetch(url, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                    body: new URLSearchParams(formData || {}),
+                });
+                const data = await resp.json();
+                if (!resp.ok || data.status !== 'ok') {
+                    throw new Error(data.detail || JSON.stringify(data));
+                }
+                showToast(successMessage);
+                setTimeout(() => location.reload(), 220);
+            } catch (error) {
+                setLoading(false);
+                showToast(`操作失败：${error.message}`, 'error');
+            }
+        }
+
+        function articleAction(articleId, action) {
+            postAction(`/api/article/${articleId}/action`, {action}, '文章状态已更新');
+        }
+
+        function openLink(articleId, link) {
+            fetch(`/api/article/${articleId}/action`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: new URLSearchParams({action: 'open'}),
+            });
+            window.open(link, '_blank', 'noopener');
+        }
+
+        async function bulkAction(feedId, action) {
+            const message = action === 'bulk_ignore_unread'
+                ? '忽略该 RSS 源中所有未读且未星标的文章？'
+                : '将该 RSS 源中所有未读文章标记为已读？';
+            if (await askConfirmation(message)) {
+                postAction(`/api/feed/${feedId}/bulk-action`, {action}, '批量操作已完成');
+            }
+        }
+
+        function refreshAll() {
+            postAction('/api/refresh', {}, 'RSS 源刷新完成');
+        }
+
+        function refreshFeed(feedId) {
+            postAction(`/api/refresh/${feedId}`, {}, 'RSS 源刷新完成');
+        }
+
+        function rescoreAll() {
+            postAction('/api/score', {}, '文章评分已更新');
+        }
+
+        function rescoreFeed(feedId) {
+            postAction(`/api/score/${feedId}`, {}, '文章评分已更新');
+        }
+
+        function generateReport() {
+            postAction('/api/daily-report', {}, '今日简报已生成');
+        }
+    </script>
+    {% block scripts %}{% endblock %}
+</body>
+</html>
