@@ -33,6 +33,7 @@ def main():
         print("  translate-summaries  批量补齐摘要中文翻译（需配置翻译大模型）")
         print("  discover-toc  从公开图片 CDN 验证并补齐缺失 TOC")
         print("  discover-aaas-toc  从 Europe PMC 补齐单个 AAAS RSS 的首图（默认 dry-run）")
+        print("  discover-page-toc  从身份校验后的官方文章页补齐单个 RSS 的 TOC（默认 dry-run）")
         print("  serve          启动本地 Web UI")
         print("  export         导出文章、用户行为和偏好数据")
         print("  reset-db       重置数据库")
@@ -265,16 +266,36 @@ def main():
         backfill_summary_translations(limit=limit, feed_id=feed_id, workers=workers)
 
     elif command == "discover-toc":
-        limit = None
-        workers = 8
+        limit = 10
+        feed_id = None
+        workers = 4
+        batch_size = 5
+        dry_run = True
         for i, arg in enumerate(sys.argv):
             if arg == "--limit" and i + 1 < len(sys.argv):
                 limit = int(sys.argv[i + 1])
+            elif arg == "--feed-id" and i + 1 < len(sys.argv):
+                feed_id = int(sys.argv[i + 1])
             elif arg == "--workers" and i + 1 < len(sys.argv):
                 workers = int(sys.argv[i + 1])
+            elif arg == "--batch-size" and i + 1 < len(sys.argv):
+                batch_size = int(sys.argv[i + 1])
+            elif arg == "--apply":
+                dry_run = False
+            elif arg == "--dry-run":
+                dry_run = True
+        if feed_id is None:
+            print("[ERROR] 请指定 --feed-id")
+            return
+        from .abstract_workflow import print_json_report
         from .parser import backfill_remote_toc_images
-        backfill_remote_toc_images(limit=limit, workers=workers)
-
+        print_json_report(backfill_remote_toc_images(
+            feed_id=feed_id,
+            limit=limit,
+            workers=workers,
+            dry_run=dry_run,
+            batch_size=batch_size,
+        ))
     elif command == "discover-aaas-toc":
         limit = 10
         feed_id = None
@@ -300,6 +321,37 @@ def main():
         from .abstract_workflow import print_json_report
         from .toc_workflow import backfill_aaas_toc_images
         print_json_report(backfill_aaas_toc_images(
+            feed_id=feed_id,
+            limit=limit,
+            dry_run=dry_run,
+            workers=workers,
+            batch_size=batch_size,
+        ))
+    elif command == "discover-page-toc":
+        limit = 10
+        feed_id = None
+        workers = 2
+        batch_size = 5
+        dry_run = True
+        for i, arg in enumerate(sys.argv):
+            if arg == "--limit" and i + 1 < len(sys.argv):
+                limit = int(sys.argv[i + 1])
+            elif arg == "--feed-id" and i + 1 < len(sys.argv):
+                feed_id = int(sys.argv[i + 1])
+            elif arg == "--workers" and i + 1 < len(sys.argv):
+                workers = int(sys.argv[i + 1])
+            elif arg == "--batch-size" and i + 1 < len(sys.argv):
+                batch_size = int(sys.argv[i + 1])
+            elif arg == "--apply":
+                dry_run = False
+            elif arg == "--dry-run":
+                dry_run = True
+        if feed_id is None:
+            print("[ERROR] 请指定 --feed-id")
+            return
+        from .abstract_workflow import print_json_report
+        from .page_toc_workflow import backfill_official_page_toc_images
+        print_json_report(backfill_official_page_toc_images(
             feed_id=feed_id,
             limit=limit,
             dry_run=dry_run,

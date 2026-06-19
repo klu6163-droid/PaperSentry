@@ -133,6 +133,7 @@ class AbstractCompletionRegressionTests(unittest.TestCase):
                 rss_data={"summary": rss_text},
                 title="Controlled polyurethane networks",
                 doi="10.1000/example",
+                include_external=False,
             )
         self.assertEqual(result["abstract_source"], "article_meta:citation_abstract")
         self.assertEqual(result["abstract"], citation)
@@ -167,6 +168,38 @@ class AbstractCompletionRegressionTests(unittest.TestCase):
         self.assertEqual(article.summary_zh, "可信翻译")
         self.assertIn("trusted publisher", article.summary)
 
+    def test_latex_style_wrapper_is_removed_but_content_is_preserved(self):
+        from papersentry.parser import clean_abstract_text
+
+        text = r"The result appears in Phys. Rev. Lett. \textbf{131}, 060602."
+        self.assertEqual(
+            clean_abstract_text(text),
+            "The result appears in Phys. Rev. Lett. 131, 060602.",
+        )
+    def test_math_latex_commands_are_preserved(self):
+        from papersentry.parser import clean_abstract_text
+
+        text = r"The cathode supports ${\mathrm{FeCl}}_4^{-}$ transport."
+        self.assertEqual(clean_abstract_text(text), text)
+
+    def test_inline_abstract_label_is_removed_case_insensitively(self):
+        from papersentry.parser import clean_abstract_text
+
+        expected = "We report a complete study. Measurements confirm the result."
+        for label in ("ABSTRACT", "Abstract", "abstract"):
+            with self.subTest(label=label):
+                self.assertEqual(clean_abstract_text(f"{label} {expected}"), expected)
+    def test_acs_navigation_prefix_is_removed_without_touching_body(self):
+        from papersentry.parser import clean_abstract_text
+
+        body = (
+            "We report a controlled polymer synthesis with complete conversion. "
+            "Mechanical testing confirms stable recovery after repeated cycling."
+        )
+        cleaned = clean_abstract_text(
+            "High Resolution Image Download MS PowerPoint Slide " + body
+        )
+        self.assertEqual(cleaned, body)
     def test_changed_english_clears_stale_translation(self):
         article = Article(
             title="Completion target",
@@ -234,6 +267,7 @@ class AbstractCompletionRegressionTests(unittest.TestCase):
                 rss_data={},
                 title="Target polymer paper",
                 doi="10.1000/target",
+                include_external=False,
             )
         self.assertEqual(result["abstract"], "")
         self.assertIn("page DOI mismatch", result["abstract_error"])

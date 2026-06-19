@@ -11,16 +11,22 @@ _SOURCE_RANKS = {
     "publisher_selector": 100,
     "article_meta:citation_abstract": 98,
     "article_meta:dc.description.abstract": 97,
+    "json_ld:abstract": 96,
+    "body_abstract_section": 96,
+    "pubmed": 95,
     "article_meta:dc.description": 58,
     "crossref": 92,
+    "europe_pmc": 91,
     "rss:wiley_abstract": 90,
     "rss:rsc_structured": 89,
     "rss:structured": 88,
-    "body_abstract_section": 86,
+    "openalex": 88,
     "trafilatura": 84,
     "readability": 83,
-    "json_ld:abstract": 82,
+    "semantic_scholar": 84,
+    "institutional_repository": 82,
     "crossref_title_search": 80,
+    "figshare": 78,
     "json_ld:description": 58,
     "article_meta:description": 55,
     "article_meta:og:description": 52,
@@ -29,8 +35,18 @@ _SOURCE_RANKS = {
     "rss:description": 45,
 }
 
-_GENERIC_SOURCES = {
-    "json_ld:description",
+_THIRD_PARTY_SOURCES = {
+    "crossref",
+    "crossref_title_search",
+    "openalex",
+    "pubmed",
+    "europe_pmc",
+    "semantic_scholar",
+    "figshare",
+    "institutional_repository",
+}
+
+_GENERIC_SOURCES = {    "json_ld:description",
     "article_meta:description",
     "article_meta:dc.description",
     "article_meta:og:description",
@@ -47,6 +63,10 @@ _CONTAMINATION_PATTERNS = (
     re.compile(r"\b(?:recommended|related) articles?\b", re.I),
     re.compile(r"^\s*(?:source data fig\.|authors? and affiliations?|author notes)(?:\s|$)", re.I),
     re.compile(r"\bview author publications\b", re.I),
+    re.compile(r"\bthe cover illustrates\b", re.I),
+    re.compile(r"\bin article number\s+[A-Za-z0-9]+\b", re.I),
+    re.compile(r"\bin (?:their|the) research article\b", re.I),
+    re.compile(r"\bfind out more about\b.*\bintroducing\b.*\bprofile\b", re.I),
 )
 
 
@@ -154,12 +174,17 @@ def evaluate_candidate(
         quality = "short"
         error = _join_error(error, "generic description lacks strict completeness evidence")
 
-    if source.startswith("crossref_title_search") and matched_title:
+    if matched_title:
         similarity = title_similarity(title, matched_title)
-        if similarity < 0.86:
+        third_party = any(
+            source == item or source.startswith(f"{item}:")
+            for item in _THIRD_PARTY_SOURCES
+        )
+        if third_party and similarity < 0.86:
             quality = "metadata"
             confidence = min(confidence, 0.2)
-            error = _join_error(error, f"Crossref title similarity {similarity:.3f} below 0.860")
+            label = "Crossref" if source.startswith("crossref") else source
+            error = _join_error(error, f"{label} title similarity {similarity:.3f} below 0.860")
 
     if doi_match is False:
         quality = "metadata"
@@ -206,5 +231,100 @@ def choose_best_candidate(candidates: list[AbstractCandidate]) -> tuple[Abstract
     return best, preview
 
 
+def source_profile(source: str) -> dict:
+    """Return a user-facing source label, reliability and verification warning."""
+    source = (source or "none").strip()
+    official_high = (
+        "publisher_selector:",
+        "article_meta:citation_abstract",
+        "article_meta:dc.description.abstract",
+        "json_ld:abstract",
+        "body_abstract_section",
+        "rss:wiley_abstract",
+        "rss:rsc_structured",
+        "rss:structured",
+    )
+    official_medium = (
+        "article_meta:description",
+        "article_meta:dc.description",
+        "article_meta:og:description",
+        "article_meta:twitter:description",
+        "json_ld:description",
+        "trafilatura",
+        "readability",
+        "rss:",
+    )
+    if source == "none":
+        return {
+            "label": "摘要缺失",
+            "reliability": "低",
+            "official": False,
+            "warning": "未找到可靠摘要",
+        }
+    if source.startswith(official_high):
+        label = "出版社 RSS" if source.startswith("rss:") else "出版社页面"
+        return {"label": label, "reliability": "高", "official": True, "warning": ""}
+    if source.startswith(official_medium):
+        label = "出版社 RSS" if source.startswith("rss:") else "出版社页面"
+        return {"label": label, "reliability": "中", "official": True, "warning": ""}
+
+    labels = {
+        "pubmed": ("PubMed（经 Europe PMC API）", "高"),
+        "crossref": ("Crossref", "中"),
+        "crossref_title_search": ("Crossref 题名检索", "中"),
+        "openalex": ("OpenAlex", "中"),
+        "europe_pmc": ("Europe PMC", "中"),
+        "semantic_scholar": ("Semantic Scholar", "中"),
+        "figshare": ("Figshare", "低"),
+        "institutional_repository": ("机构仓库", "低"),
+    }
+    for prefix, (label, reliability) in labels.items():
+        if source == prefix or source.startswith(f"{prefix}:"):
+            return {
+                "label": label,
+                "reliability": reliability,
+                "official": False,
+                "warning": "非官方摘要来源，需要核对",
+            }
+    return {
+        "label": source,
+        "reliability": "低",
+        "official": False,
+        "warning": "非官方摘要来源，需要核对",
+    }
+
+
+def detect_source_conflicts(
+    selected: AbstractCandidate | None,
+    candidates: list[AbstractCandidate],
+) -> list[str]:
+    """Flag materially different complete abstracts from distinct sources."""
+    if selected is None:
+        return []
+    selected_tokens = set(normalize_title(selected.text_clean).split())
+    conflicts = []
+    for candidate in candidates:
+        if candidate is selected or candidate.quality != "complete" or not candidate.text_clean:
+            continue
+        if candidate.source == selected.source:
+            continue
+        candidate_tokens = set(normalize_title(candidate.text_clean).split())
+        intersection = len(selected_tokens & candidate_tokens)
+        overlap = intersection / max(1, len(selected_tokens | candidate_tokens))
+        shorter_coverage = intersection / max(
+            1,
+            min(len(selected_tokens), len(candidate_tokens)),
+        )
+        sequence = SequenceMatcher(
+            None,
+            normalize_title(selected.text_clean),
+            normalize_title(candidate.text_clean),
+        ).ratio()
+        if shorter_coverage < 0.90 and overlap < 0.58 and sequence < 0.62:
+            conflicts.append(
+                f"{source_profile(selected.source)['label']} 与 "
+                f"{source_profile(candidate.source)['label']} 摘要内容存在差异"
+            )
+    return list(dict.fromkeys(conflicts))
 def _join_error(current: str, addition: str) -> str:
     return "; ".join(part for part in (current, addition) if part)

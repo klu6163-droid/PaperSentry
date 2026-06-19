@@ -38,6 +38,10 @@ def normalize_stored_source(source: str) -> str:
 def detect_publisher(link: str, category: str = "", source: str = "") -> str:
     host = urlparse(link or "").netloc.lower()
     category_lower = (category or "").lower()
+    if "acs.org" in host or category_lower == "acs publications":
+        return "ACS"
+    if "science.org" in host or category_lower == "aaas science":
+        return "AAAS"
     if "rsc.org" in host or category_lower == "rsc":
         return "RSC"
     if "aps.org" in host or "aps physics" in category_lower:
@@ -531,20 +535,41 @@ def enrich_abstracts_bounded(
                 if changed:
                     stats["would_change" if dry_run else "changed"] += 1
                 source_stats[result.get("abstract_source", "none")] += 1
+                abstract_text = result.get("abstract") or ""
+                source_label = result.get("abstract_source_label", "摘要缺失")
+                source_warning = result.get("abstract_source_warning", "")
+                display_source = source_label
+                if source_warning:
+                    display_source = f"{source_label}（{source_warning}）"
                 records.append({
                     "article_id": article.id,
                     "title": article.title,
+                    "doi": article.doi or result.get("doi_found", ""),
+                    "journal": article.feed.title,
                     "publisher": detect_publisher(article.link, article.feed.category, old_source),
                     "old_quality": old_quality,
                     "new_quality": article.abstract_quality,
                     "old_source": old_source,
                     "new_source": result.get("abstract_source", "none"),
+                    "source_label": source_label,
+                    "reliability": result.get("abstract_reliability", "低"),
+                    "source_warning": source_warning,
+                    "source_conflicts": result.get("abstract_source_conflicts", []),
                     "action": action,
                     "old_text": old_text[:500],
-                    "new_text": (result.get("abstract") or result.get("rss_summary") or "")[:500],
+                    "new_text": (abstract_text or result.get("rss_summary") or "")[:500],
                     "status_code": result.get("status_code"),
                     "error": result.get("abstract_error", "")[:500],
                     "candidate_count": len(result.get("candidates", [])),
+                    "review": {
+                        "标题": article.title,
+                        "DOI": article.doi or result.get("doi_found", ""),
+                        "期刊": article.feed.title,
+                        "摘要": abstract_text or "摘要缺失",
+                        "摘要来源": display_source,
+                        "可靠性": result.get("abstract_reliability", "低"),
+                        "来源差异": result.get("abstract_source_conflicts", []),
+                    },
                 })
             if dry_run:
                 write_session.rollback()

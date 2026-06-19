@@ -27,9 +27,12 @@ from urllib3.util.retry import Retry
 from .abstract_candidates import (
     AbstractCandidate,
     choose_best_candidate,
+    detect_source_conflicts,
     evaluate_candidate,
+    source_profile,
     title_similarity,
 )
+from .abstract_metadata import collect_external_abstract_candidates
 from .config import settings
 
 # Optional imports with graceful fallback
@@ -92,6 +95,7 @@ def _fetch_page(
     url: str,
     timeout: int = 20,
     session: requests.Session | None = None,
+    include_external: bool = True,
 ) -> dict:
     """Fetch a public article HTML page without bypassing access controls."""
     result = {"status_code": None, "final_url": url, "html": "", "error": ""}
@@ -932,6 +936,8 @@ def _crossref_doi_candidate(
     item = payload.get("message", {})
     returned_doi = str(item.get("DOI", "") or "")
     doi_match = returned_doi.lower().strip() == doi.lower().strip()
+    item_titles = item.get("title", [])
+    matched_title = str(item_titles[0] if item_titles else "")
     raw = _jats_to_text(str(item.get("abstract", "") or ""))
     if not raw:
         error = "Crossref has no abstract field"
@@ -943,6 +949,7 @@ def _crossref_doi_candidate(
         error=error,
         confidence=0.95,
         boundary="explicit",
+        matched_title=matched_title,
         doi_match=doi_match,
     )
 
@@ -1002,7 +1009,7 @@ def _crossref_title_candidate(
         boundary="explicit",
         matched_title=matched_title,
     )
-    return candidate, str(item.get("DOI", "") or "")
+    return candidate, str(item.get("DOI", "") or "") if similarity >= 0.86 else ""
 
 # ======== 主入口 ========
 
@@ -1094,6 +1101,7 @@ def resolve_abstract(
     title: str = "",
     doi: str = "",
     session: requests.Session | None = None,
+    include_external: bool = True,
 ) -> dict:
     """Collect every available candidate, then make one auditable decision."""
     candidates: list[AbstractCandidate] = []
@@ -1166,7 +1174,19 @@ def resolve_abstract(
         candidates.append(title_candidate)
 
     candidates = _dedupe_candidates(candidates)
+    best_before_external, _preview_before_external = choose_best_candidate(candidates)
+    lookup_doi = doi or doi_found
+    if include_external and best_before_external is None and lookup_doi:
+        candidates.extend(collect_external_abstract_candidates(
+            lookup_doi,
+            title,
+            session=session or get_http_session(),
+        ))
+
+    candidates = _dedupe_candidates(candidates)
     best, preview = choose_best_candidate(candidates)
+    profile = source_profile(best.source if best else "none")
+    conflicts = detect_source_conflicts(best, candidates)
 
     for candidate in candidates:
         if candidate.error:
@@ -1176,6 +1196,10 @@ def resolve_abstract(
         "abstract": best.text_clean if best else "",
         "abstract_raw": best.text_raw if best else "",
         "abstract_source": best.source if best else "none",
+        "abstract_source_label": profile["label"],
+        "abstract_reliability": profile["reliability"],
+        "abstract_source_warning": profile["warning"],
+        "abstract_source_conflicts": conflicts,
         "abstract_error": "; ".join(dict.fromkeys(errors))[:4000],
         "rss_summary": preview.text_clean if preview else "",
         "status_code": status_code,

@@ -30,7 +30,7 @@ from bs4 import BeautifulSoup
 from dateutil import parser as dateparser
 
 from .config import settings
-from .db import get_session
+from .db import SessionLocal, get_session
 from .feeds import get_feed_fallback
 from .models import Feed, Article
 from .time_utils import now_local_naive, to_local_naive
@@ -147,25 +147,15 @@ def _remote_toc_candidates(link: str) -> list[str]:
 
 
 def discover_remote_toc_image(link: str) -> str:
-    """Return the first validated publisher TOC image for an article link."""
-    for candidate in _remote_toc_candidates(link):
-        try:
-            response = requests.head(
-                candidate,
-                headers={"User-Agent": settings.USER_AGENT},
-                timeout=settings.REQUEST_TIMEOUT,
-                allow_redirects=True,
-            )
-            content_type = response.headers.get("Content-Type", "").lower()
-            content_length = int(response.headers.get("Content-Length", "0") or 0)
-            if (
-                response.ok
-                and content_type.startswith("image/")
-                and content_length > 1000
-            ):
+    """Return the first prefix-validated publisher TOC image."""
+    from .page_toc_workflow import validate_remote_image
+
+    with requests.Session() as session:
+        session.headers.update({"User-Agent": settings.USER_AGENT})
+        for candidate in _remote_toc_candidates(link):
+            valid, _error = validate_remote_image(candidate, session=session)
+            if valid:
                 return candidate
-        except (requests.RequestException, ValueError):
-            continue
     return ""
 
 
@@ -364,6 +354,19 @@ def clean_abstract_text(text: str) -> str:
     # 合并连续空白（不删内容）
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n\s*\n+", "\n", text)
+    text = re.sub(
+        r"^\s*High Resolution Image\s+Download\s+MS PowerPoint Slide\s+",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"^\s*ABSTRACT\s+", "", text, flags=re.IGNORECASE)
+    for _style_pass in range(2):
+        text = re.sub(
+            r"\\(?:textbf|textit|emph)\s*\{([^{}]*)\}",
+            r"\1",
+            text,
+        )
 
     # 前导 boilerplate 剥离：只在正文出现前剥离，正文一旦开始就保留全部
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -1332,55 +1335,89 @@ def backfill_article_authors(limit: int | None = None) -> dict:
 
 
 def backfill_remote_toc_images(
-    limit: int | None = None,
-    workers: int = 8,
+    *,
+    feed_id: int,
+    limit: int = 10,
+    workers: int = 4,
+    dry_run: bool = True,
+    batch_size: int = 5,
 ) -> dict:
-    """Discover missing ScienceDirect TOC images from validated CDN URLs."""
-    with get_session() as session:
-        query = session.query(Article).filter(
+    """Discover bounded ScienceDirect TOC images for one explicit feed."""
+    read_session = SessionLocal()
+    try:
+        query = read_session.query(Article).filter(
+            Article.feed_id == feed_id,
+            Article.content_kind == "article",
             (Article.image_url == "") | Article.image_url.is_(None),
             Article.link.contains("sciencedirect.com/science/article/pii/"),
         ).order_by(Article.final_score.desc(), Article.id.desc())
-        if limit is not None:
-            query = query.limit(limit)
-        pending = [(article.id, article.link) for article in query.all()]
+        pending = [
+            (article.id, article.title or "", article.link)
+            for article in query.limit(max(0, limit)).all()
+        ]
+    finally:
+        read_session.close()
 
-    discovered: dict[int, str] = {}
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
+    resolved: dict[int, str] = {}
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, 4))) as executor:
         futures = {
             executor.submit(discover_remote_toc_image, link): article_id
-            for article_id, link in pending
+            for article_id, _title, link in pending
         }
         for future in as_completed(futures):
             article_id = futures[future]
             try:
-                image_url = future.result()
+                resolved[article_id] = future.result()
             except Exception:
-                continue
-            if image_url:
-                discovered[article_id] = image_url
+                resolved[article_id] = ""
 
-    with get_session() as session:
-        if discovered:
-            articles = session.query(Article).filter(
-                Article.id.in_(discovered.keys())
-            ).all()
-            for article in articles:
-                article.image_url = discovered[article.id]
-                article.updated_at = now_local_naive()
+    stats: dict[str, int] = {}
+    records = []
+    step = max(1, min(batch_size, 25))
+    for offset in range(0, len(pending), step):
+        batch = pending[offset:offset + step]
+        session = SessionLocal()
+        try:
+            by_id = {
+                article.id: article
+                for article in session.query(Article).filter(
+                    Article.id.in_([article_id for article_id, _title, _link in batch])
+                ).all()
+            }
+            for article_id, title, link in batch:
+                image_url = resolved.get(article_id, "")
+                action = "not_found"
+                if image_url:
+                    action = "would_fill" if dry_run else "filled"
+                    if not dry_run:
+                        by_id[article_id].image_url = image_url
+                        by_id[article_id].updated_at = now_local_naive()
+                stats[action] = stats.get(action, 0) + 1
+                records.append({
+                    "article_id": article_id,
+                    "title": title,
+                    "link": link,
+                    "action": action,
+                    "image_url": image_url,
+                    "source": "publisher_cdn" if image_url else "",
+                })
+            if dry_run:
+                session.rollback()
+            else:
+                session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
-    result = {
+    return {
+        "mode": "dry-run-sciencedirect-toc" if dry_run else "apply-sciencedirect-toc",
+        "feed_id": feed_id,
         "checked": len(pending),
-        "updated": len(discovered),
-        "missing": len(pending) - len(discovered),
+        "stats": stats,
+        "records": records,
     }
-    print(
-        "[OK] 远程 TOC 回填: "
-        f"检查 {result['checked']}, 更新 {result['updated']}, "
-        f"来源未提供 {result['missing']}"
-    )
-    return result
-
 
 def _fetch_and_prepare(feed: Feed, max_workers: int = 8) -> tuple[Feed, list[dict], str, int, str]:
     """抓取并预处理单个 feed 的文章字段（IO 密集，可在工作线程中并发执行）。

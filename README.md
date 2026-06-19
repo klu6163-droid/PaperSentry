@@ -213,12 +213,21 @@ python -B -m papersentry backup-db --label before-abstract-repair
 python -B -m papersentry repair-abstracts --dry-run --batch-size 25
 python -B -m papersentry repair-abstracts --apply --batch-size 25
 
-# 联网页面/Crossref 补全同样默认 dry-run，并限制全局/单域名并发
+# 联网补全同样默认 dry-run，并限制全局/单域名并发
+# 顺序：出版社公开页面 -> Crossref -> OpenAlex/PubMed/Europe PMC/
+# Semantic Scholar -> DOI/题名严格匹配的出版社 Figshare；不会下载 PDF
 python -B -m papersentry enrich-abstracts --limit 28 --dry-run --workers 4 --per-domain 2
 python -B -m papersentry enrich-abstracts --limit 28 --apply --workers 4 --per-domain 2 --batch-size 7
 
 # 可用 --feed-id、--article-id、--article-ids、--category、--retry-errors
 # 和 --resume-after-id 控制范围、断点续跑与失败重试
+
+# 从官方文章页提取 DOI/题名已校验的 TOC 图片；默认 dry-run
+python -B -m papersentry discover-page-toc --feed-id 29 --limit 5 --dry-run
+python -B -m papersentry discover-page-toc --feed-id 29 --limit 5 --apply --batch-size 5
+
+# ScienceDirect CDN TOC 补全也必须限定单一 feed，写库需显式 --apply
+python -B -m papersentry discover-toc --feed-id 10 --limit 5 --dry-run
 
 # 旧版本若曾用 UTC 写入 created_at/updated_at，可先预览再迁移
 python scripts\migrate_legacy_utc_timestamps.py --dry-run
