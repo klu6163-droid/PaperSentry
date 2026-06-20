@@ -42,11 +42,11 @@
 
     <dialog class="confirm-dialog" id="confirm-dialog">
         <form method="dialog">
-            <h2>确认操作</h2>
+            <h2 id="confirm-title">确认操作</h2>
             <p id="confirm-message"></p>
             <div class="dialog-actions">
-                <button value="cancel" class="btn btn-quiet">取消</button>
-                <button value="confirm" class="btn btn-danger">确认</button>
+                <button value="cancel" class="btn btn-quiet" id="confirm-cancel">取消</button>
+                <button value="confirm" class="btn btn-danger" id="confirm-submit">确认</button>
             </div>
         </form>
     </dialog>
@@ -71,12 +71,24 @@
             setTimeout(() => toast.remove(), 3200);
         }
 
-        function askConfirmation(message) {
+        function askConfirmation(message, options = {}) {
             const dialog = document.getElementById('confirm-dialog');
+            const title = document.getElementById('confirm-title');
+            const cancel = document.getElementById('confirm-cancel');
+            const submit = document.getElementById('confirm-submit');
+            title.textContent = options.title || '确认操作';
+            cancel.textContent = options.cancelLabel || '取消';
+            submit.textContent = options.confirmLabel || '确认';
             document.getElementById('confirm-message').textContent = message;
+            dialog.returnValue = '';
             dialog.showModal();
             return new Promise((resolve) => {
-                dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), {once: true});
+                dialog.addEventListener('close', () => {
+                    resolve(dialog.returnValue === 'confirm');
+                    title.textContent = '确认操作';
+                    cancel.textContent = '取消';
+                    submit.textContent = '确认';
+                }, {once: true});
             });
         }
 
@@ -128,6 +140,10 @@
 
         function refreshFeed(feedId) {
             postAction(`/api/refresh/${feedId}`, {}, 'RSS 源刷新完成');
+        }
+
+        function retryProblemFeeds() {
+            postAction('/api/feeds/retry-problem', {}, '????? RSS ????');
         }
 
         function rescoreAll() {

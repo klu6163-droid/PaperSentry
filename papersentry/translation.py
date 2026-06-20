@@ -1,12 +1,16 @@
 """Cached English-to-Chinese translation helpers (titles + abstracts).
 
-翻译后端可配置：
-- 配置了 TRANSLATE_API_KEY 时走大模型（OpenAI 兼容或 Anthropic 格式），标题与摘要都支持。
-- 未配置时，标题翻译回退无密钥谷歌公开端点（不稳定），摘要不翻译。
-翻译失败一律返回空串，不影响抓取入库与原文展示。
+Translation backends:
+- With PAPERSENTRY_TRANSLATE_API_KEY, titles and abstracts use an LLM endpoint
+  in OpenAI-compatible or Anthropic message format.
+- Without a key, title translation can fall back to the no-key Google endpoint;
+  abstracts are not translated.
 """
 
+from __future__ import annotations
+
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 import re
 from typing import Iterable
 
@@ -16,22 +20,39 @@ from sqlalchemy import or_
 from .config import settings
 from .db import SessionLocal
 from .models import Article
+from .time_utils import now_local_naive
 
 
 _CJK_RE = re.compile(r"[㐀-鿿]")
 
 _TITLE_SYSTEM_PROMPT = "将英文学术论文标题翻译为简体中文，只输出译文，不要解释、不要引号。"
 _SUMMARY_SYSTEM_PROMPT = (
-    "将英文学术论文摘要翻译为简体中文，保留专业术语，只输出译文，"
-    "不要解释、不要原文、不要前后缀。"
+    "将英文学术论文摘要翻译为简体中文，保留专业术语、化学式、单位、希腊字母和科学符号，"
+    "只输出译文，不要解释、不要原文、不要前后缀。"
 )
+
+
+@dataclass(slots=True)
+class TranslationResult:
+    ok: bool
+    text: str = ""
+    error_type: str = ""
+    message: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "ok": self.ok,
+            "text": self.text,
+            "error_type": self.error_type,
+            "message": self.message,
+        }
 
 
 # ======== 大模型翻译后端 ========
 
 
 class LLMTranslator:
-    """支持 OpenAI 兼容与 Anthropic 两种格式的轻量翻译客户端。"""
+    """Lightweight OpenAI-compatible / Anthropic translation client."""
 
     def __init__(self):
         self.base_url = settings.TRANSLATE_BASE_URL.rstrip("/")
@@ -46,15 +67,32 @@ class LLMTranslator:
         return bool(self.base_url and self.api_key)
 
     def translate_text(self, text: str, system_prompt: str) -> str:
-        """单条文本翻译。失败返回空串。"""
-        if not text or not self.available:
-            return ""
+        result = self.translate_text_result(text, system_prompt)
+        return result.text if result.ok else ""
+
+    def translate_text_result(self, text: str, system_prompt: str) -> TranslationResult:
+        if not text:
+            return TranslationResult(False, error_type="empty_input", message="empty text")
+        if not self.available:
+            return TranslationResult(False, error_type="not_configured", message="translation backend is not configured")
         try:
             if self.format == "anthropic":
-                return self._translate_anthropic(text, system_prompt)
-            return self._translate_openai(text, system_prompt)
-        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
-            return ""
+                output = self._translate_anthropic(text, system_prompt)
+            else:
+                output = self._translate_openai(text, system_prompt)
+        except requests.exceptions.Timeout:
+            return TranslationResult(False, error_type="timeout", message="translation request timed out")
+        except requests.exceptions.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else "unknown"
+            return TranslationResult(False, error_type="http_status", message=f"translation HTTP {status}")
+        except requests.RequestException as exc:
+            return TranslationResult(False, error_type="request_error", message=f"translation request failed: {type(exc).__name__}")
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            return TranslationResult(False, error_type="parse_error", message=f"translation response parse failed: {type(exc).__name__}")
+        output = (output or "").strip()
+        if not output:
+            return TranslationResult(False, error_type="empty_translation", message="translation backend returned empty text")
+        return TranslationResult(True, text=output)
 
     def _translate_openai(self, text: str, system_prompt: str) -> str:
         url = f"{self.base_url}/chat/completions"
@@ -99,7 +137,6 @@ class LLMTranslator:
         )
         response.raise_for_status()
         data = response.json()
-        # content 是 list[{type:text, text:...}]
         parts = [block.get("text", "") for block in data.get("content", []) if isinstance(block, dict)]
         return "".join(parts).strip()
 
@@ -117,8 +154,11 @@ def _llm() -> LLMTranslator:
     return LLMTranslator()
 
 
+def summary_translation_available() -> bool:
+    return _llm().available
+
+
 def translate_text(text: str, system_prompt: str) -> str:
-    """大模型翻译单条文本（无 key 时返回空串）。"""
     return _llm().translate_text(text or "", system_prompt)
 
 
@@ -145,7 +185,7 @@ def _iter_batches(
 
 
 def _translate_titles_google(titles: list[str]) -> list[str]:
-    """无密钥谷歌公开端点批量翻译（兜底，仅标题用）。"""
+    """No-key Google public endpoint fallback, used only for titles."""
     if not titles or not settings.TRANSLATE_TITLES:
         return ["" for _ in titles]
 
@@ -156,18 +196,20 @@ def _translate_titles_google(titles: list[str]) -> list[str]:
 
     source_titles = [titles[idx].replace("\r", " ").replace("\n", " ") for idx in indexes]
     try:
-        response = requests.get(
-            settings.TRANSLATION_URL,
-            params={
-                "client": "gtx",
-                "sl": "en",
-                "tl": "zh-CN",
-                "dt": "t",
-                "q": "\n".join(source_titles),
-            },
-            headers={"User-Agent": settings.USER_AGENT},
-            timeout=settings.TRANSLATION_TIMEOUT,
-        )
+        with requests.Session() as session:
+            session.trust_env = not settings.IGNORE_SYSTEM_PROXY
+            session.headers.update({"User-Agent": settings.USER_AGENT})
+            response = session.get(
+                settings.TRANSLATION_URL,
+                params={
+                    "client": "gtx",
+                    "sl": "en",
+                    "tl": "zh-CN",
+                    "dt": "t",
+                    "q": "\n".join(source_titles),
+                },
+                timeout=settings.TRANSLATION_TIMEOUT,
+            )
         response.raise_for_status()
         payload = response.json()
         translated_text = "".join(
@@ -191,7 +233,6 @@ def _translate_titles_google(titles: list[str]) -> list[str]:
 
 
 def _translate_titles_llm(titles: list[str], workers: int) -> list[str]:
-    """大模型批量翻译标题（并发单条）。"""
     if not titles:
         return []
     translator = _llm()
@@ -216,16 +257,10 @@ def _translate_titles_llm(titles: list[str], workers: int) -> list[str]:
 
 
 def translate_titles(titles: list[str]) -> list[str]:
-    """Translate titles in one request while preserving title order.
-
-    有大模型 key 优先用之；否则回退谷歌公开端点。
-    """
     if not titles:
         return []
     if _llm().available:
-        return _translate_titles_llm(
-            titles, settings.TRANSLATE_TITLE_WORKERS
-        )
+        return _translate_titles_llm(titles, settings.TRANSLATE_TITLE_WORKERS)
     return _translate_titles_google(titles)
 
 
@@ -233,6 +268,9 @@ def backfill_title_translations(
     limit: int | None = None,
     feed_id: int | None = None,
     workers: int = 4,
+    dry_run: bool = True,
+    article_ids: list[int] | None = None,
+    create_backup: bool = True,
 ) -> dict:
     """Translate and cache existing article titles in bounded parallel batches."""
     session = SessionLocal()
@@ -240,6 +278,8 @@ def backfill_title_translations(
         query = session.query(Article).filter(
             or_(Article.title_zh.is_(None), Article.title_zh == "")
         ).order_by(Article.final_score.desc(), Article.id.desc())
+        if article_ids is not None:
+            query = query.filter(Article.id.in_([int(article_id) for article_id in article_ids]))
         if feed_id is not None:
             query = query.filter(Article.feed_id == feed_id)
         if limit is not None:
@@ -249,16 +289,58 @@ def backfill_title_translations(
     finally:
         session.close()
 
+    records = [
+        {
+            "article_id": aid,
+            "title": title or "",
+            "action": (
+                "would_translate"
+                if title and _needs_translation(title)
+                else "would_copy"
+                if title
+                else "skip"
+            )
+            if dry_run
+            else "pending",
+            "status": "dry_run" if dry_run else "pending",
+            "message": "",
+        }
+        for aid, title in pending
+    ]
+    if dry_run:
+        return {
+            "mode": "dry-run-translate-titles",
+            "selected": len(pending),
+            "translated": 0,
+            "failed": 0,
+            "backup": None,
+            "records": records,
+        }
+
+    backup = None
+    if pending and create_backup:
+        from .db_backup import create_consistent_backup
+
+        backup = create_consistent_backup("before-title-translation")
+
     translator = _llm()
-    translated_by_id: dict[int, str] = {}
+    translated_by_id: dict[int, str] = {
+        aid: title
+        for aid, title in pending
+        if title and not _needs_translation(title)
+    }
+    to_translate = [
+        (aid, title)
+        for aid, title in pending
+        if title and _needs_translation(title)
+    ]
 
     if translator.available:
         workers = max(1, workers or settings.TRANSLATE_TITLE_WORKERS)
         with ThreadPoolExecutor(max_workers=workers) as executor:
             future_to_id = {
                 executor.submit(translator.translate_text, title, _TITLE_SYSTEM_PROMPT): aid
-                for aid, title in pending
-                if title and _needs_translation(title)
+                for aid, title in to_translate
             }
             for future in as_completed(future_to_id):
                 aid = future_to_id[future]
@@ -269,8 +351,7 @@ def backfill_title_translations(
                 if out:
                     translated_by_id[aid] = out
     else:
-        # 谷歌批量兜底
-        batches = list(_iter_batches(pending))
+        batches = list(_iter_batches(to_translate))
         with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
             future_batches = {
                 executor.submit(_translate_titles_google, [title for _id, title in batch]): batch
@@ -286,26 +367,43 @@ def backfill_title_translations(
                     if translated:
                         translated_by_id[article_id] = translated
 
+    record_by_id = {record["article_id"]: record for record in records}
     session = SessionLocal()
     try:
         if translated_by_id:
-            rows = session.query(Article).filter(
-                Article.id.in_(translated_by_id.keys())
-            ).all()
+            rows = session.query(Article).filter(Article.id.in_(translated_by_id.keys())).all()
             for article in rows:
                 article.title_zh = translated_by_id.get(article.id, "")
-            session.commit()
+                article.updated_at = now_local_naive()
+                record = record_by_id.get(article.id)
+                if record is not None:
+                    record.update({
+                        "action": "translated",
+                        "status": "ok",
+                    })
+        for aid, title in pending:
+            record = record_by_id.get(aid)
+            if record and record["status"] == "pending":
+                record.update({
+                    "action": "error" if title else "skip",
+                    "status": "error" if title else "skipped",
+                    "message": "translation failed" if title else "empty title",
+                })
+        session.commit()
     finally:
         session.close()
 
     result = {
+        "mode": "apply-translate-titles",
         "selected": len(pending),
         "translated": len(translated_by_id),
         "failed": len(pending) - len(translated_by_id),
+        "backup": backup,
+        "records": records,
     }
     print(
-        "[OK] 标题翻译: "
-        f"选中 {result['selected']}, 成功 {result['translated']}, 失败 {result['failed']}"
+        "[OK] title translations: "
+        f"selected {result['selected']}, translated {result['translated']}, failed {result['failed']}"
     )
     return result
 
@@ -313,83 +411,175 @@ def backfill_title_translations(
 # ======== 摘要翻译 ========
 
 
-def translate_summary(text: str) -> str:
-    """大模型翻译单条摘要。无 key / 失败返回空串。超长截断。"""
+def translate_summary_with_audit(text: str) -> TranslationResult:
+    """Translate one existing English summary with structured failure details."""
     if not text:
-        return ""
+        return TranslationResult(False, error_type="empty_input", message="empty summary")
     translator = _llm()
     if not translator.available:
-        return ""
+        return TranslationResult(False, error_type="not_configured", message="translation backend is not configured")
     truncated = text[: settings.TRANSLATE_MAX_CHARS]
-    return translator.translate_text(truncated, _SUMMARY_SYSTEM_PROMPT)
+    return translator.translate_text_result(truncated, _SUMMARY_SYSTEM_PROMPT)
+
+
+def translate_summary(text: str) -> str:
+    result = translate_summary_with_audit(text)
+    return result.text if result.ok else ""
+
+
+def _summary_translation_query(
+    session,
+    *,
+    article_id: int | None,
+    feed_id: int | None,
+    force: bool,
+    article_ids: list[int] | None = None,
+):
+    query = session.query(Article).filter(
+        Article.summary != "",
+        Article.summary.isnot(None),
+        Article.abstract_quality == "complete",
+        Article.content_kind == "article",
+    )
+    if article_ids is not None:
+        query = query.filter(Article.id.in_([int(article_id) for article_id in article_ids]))
+    if not force:
+        query = query.filter(or_(Article.summary_zh.is_(None), Article.summary_zh == ""))
+    if article_id is not None:
+        query = query.filter(Article.id == article_id)
+    if feed_id is not None:
+        query = query.filter(Article.feed_id == feed_id)
+    return query.order_by(Article.starred.desc(), Article.final_score.desc(), Article.id.desc())
 
 
 def backfill_summary_translations(
     limit: int | None = None,
     feed_id: int | None = None,
+    article_id: int | None = None,
+    article_ids: list[int] | None = None,
     workers: int | None = None,
+    dry_run: bool = True,
+    force: bool = False,
+    create_backup: bool = True,
 ) -> dict:
-    """翻译并缓存已有文章摘要（优先高相关）。无 key 时为空操作并提示。"""
+    """Safely translate complete abstracts. Dry-run only previews selection."""
+    session = SessionLocal()
+    try:
+        query = _summary_translation_query(
+            session,
+            article_id=article_id,
+            feed_id=feed_id,
+            force=force,
+            article_ids=article_ids,
+        )
+        if limit is not None:
+            query = query.limit(max(0, limit))
+        articles = query.all()
+        pending = [(article.id, article.title or "", article.summary or "") for article in articles]
+    finally:
+        session.close()
+
+    records = [
+        {
+            "article_id": aid,
+            "title": title,
+            "summary_chars": len(summary),
+            "action": "would_translate" if dry_run else "pending",
+            "status": "dry_run" if dry_run else "pending",
+            "error_type": "",
+            "message": "",
+        }
+        for aid, title, summary in pending
+    ]
+    if dry_run:
+        return {
+            "mode": "dry-run-translate-summaries",
+            "selected": len(pending),
+            "translated": 0,
+            "failed": 0,
+            "skipped": 0,
+            "backup": None,
+            "records": records,
+        }
+
     translator = _llm()
     if not translator.available:
-        print("[WARN] 未配置翻译大模型 (PAPERSENTRY_TRANSLATE_API_KEY)，跳过摘要翻译")
-        return {"selected": 0, "translated": 0, "failed": 0}
+        for record in records:
+            record.update({
+                "action": "error",
+                "status": "error",
+                "error_type": "not_configured",
+                "message": "translation backend is not configured",
+            })
+        return {
+            "mode": "apply-translate-summaries",
+            "selected": len(pending),
+            "translated": 0,
+            "failed": len(pending),
+            "skipped": 0,
+            "backup": None,
+            "records": records,
+        }
 
-    session = SessionLocal()
-    try:
-        query = session.query(Article).filter(
-            or_(Article.summary_zh.is_(None), Article.summary_zh == ""),
-            Article.summary != "",
-            Article.summary.isnot(None),
-        ).order_by(Article.final_score.desc(), Article.id.desc())
-        if feed_id is not None:
-            query = query.filter(Article.feed_id == feed_id)
-        if limit is not None:
-            query = query.limit(limit)
-        articles = query.all()
-        pending = [(article.id, article.summary) for article in articles]
-    finally:
-        session.close()
+    backup = None
+    if pending and create_backup:
+        from .db_backup import create_consistent_backup
 
-    workers = max(1, workers or settings.TRANSLATE_SUMMARY_WORKERS)
+        backup = create_consistent_backup("before-summary-translation")
 
-    # 每线程独立 session 写库，避免并发写冲突（SQLite WAL）
-    def _translate_one(item: tuple[int, str]) -> tuple[int, str]:
-        aid, summary = item
-        return aid, translator.translate_text(
-            summary[: settings.TRANSLATE_MAX_CHARS], _SUMMARY_SYSTEM_PROMPT
-        )
-
-    results: list[tuple[int, str]] = []
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = [executor.submit(_translate_one, item) for item in pending]
-        for future in as_completed(futures):
+    worker_count = max(1, min(workers or settings.TRANSLATE_SUMMARY_WORKERS, 2))
+    results: dict[int, TranslationResult] = {}
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        future_to_id = {
+            executor.submit(translator.translate_text_result, summary[: settings.TRANSLATE_MAX_CHARS], _SUMMARY_SYSTEM_PROMPT): aid
+            for aid, _title, summary in pending
+        }
+        for future in as_completed(future_to_id):
+            aid = future_to_id[future]
             try:
-                results.append(future.result())
-            except Exception:
-                continue
+                results[aid] = future.result()
+            except Exception as exc:
+                results[aid] = TranslationResult(False, error_type="worker_error", message=f"translation worker failed: {type(exc).__name__}")
 
     translated = 0
+    failed = 0
     session = SessionLocal()
     try:
-        for aid, zh in results:
-            if not zh:
-                continue
-            article = session.query(Article).filter_by(id=aid).first()
-            if article:
-                article.summary_zh = zh
-                translated += 1
+        rows = {article.id: article for article in session.query(Article).filter(Article.id.in_(results.keys())).all()}
+        for record in records:
+            aid = record["article_id"]
+            result = results.get(aid) or TranslationResult(False, error_type="missing_result", message="translation result missing")
+            if result.ok:
+                article = rows.get(aid)
+                if article:
+                    article.summary_zh = result.text
+                    article.updated_at = now_local_naive()
+                    translated += 1
+                    record.update({"action": "translated", "status": "ok"})
+                else:
+                    failed += 1
+                    record.update({"action": "error", "status": "error", "error_type": "missing_article", "message": "article disappeared before write"})
+            else:
+                failed += 1
+                record.update({
+                    "action": "error",
+                    "status": "error",
+                    "error_type": result.error_type,
+                    "message": result.message,
+                })
         session.commit()
+    except Exception:
+        session.rollback()
+        raise
     finally:
         session.close()
 
-    result = {
+    return {
+        "mode": "apply-translate-summaries",
         "selected": len(pending),
         "translated": translated,
-        "failed": len(pending) - translated,
+        "failed": failed,
+        "skipped": 0,
+        "backup": backup,
+        "records": records,
     }
-    print(
-        "[OK] 摘要翻译: "
-        f"选中 {result['selected']}, 成功 {result['translated']}, 失败 {result['failed']}"
-    )
-    return result

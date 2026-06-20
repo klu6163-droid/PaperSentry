@@ -1,8 +1,9 @@
 """PaperSentry Web UI"""
 
 from pathlib import Path
+import threading
 
-from fastapi import FastAPI, Request, Depends, Form, HTTPException
+from fastapi import BackgroundTasks, FastAPI, Request, Depends, Form, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -19,7 +20,7 @@ from .preference import (
     record_action_with_session, get_preference_profiles,
     adjust_feature_weight, reset_feature, export_preferences,
 )
-from .scorer import score_all_articles, score_feed_articles
+from .scorer import compute_relevance_score, score_all_articles, score_feed_articles
 from .time_utils import day_bounds_local_naive, now_local_naive
 
 
@@ -35,9 +36,91 @@ app = FastAPI(title="PaperSentry", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.mount("/toc-images", StaticFiles(directory=str(TOC_IMAGES_DIR)), name="toc-images")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+WEB_SESSION_STARTED_AT = now_local_naive()
+WEB_SESSION_ID = WEB_SESSION_STARTED_AT.strftime("%Y%m%d%H%M%S%f")
+_STARTUP_BACKFILL_LOCK = threading.Lock()
+_STARTUP_BACKFILL_STATE = {
+    "session_id": WEB_SESSION_ID,
+    "status": "idle" if settings.STARTUP_BACKFILL_ENABLED else "disabled",
+    "stage": "",
+    "processed": 0,
+    "total": 0,
+    "stats": {},
+    "error": "",
+    "backup": None,
+}
 
 
 # ======== 辅助函数 ========
+
+def _startup_backfill_state() -> dict:
+    with _STARTUP_BACKFILL_LOCK:
+        return dict(_STARTUP_BACKFILL_STATE)
+
+
+def _startup_backfill_progress(event: dict) -> None:
+    with _STARTUP_BACKFILL_LOCK:
+        _STARTUP_BACKFILL_STATE.update({
+            "status": "running",
+            "stage": event.get("stage", ""),
+            "processed": int(event.get("processed") or 0),
+            "total": int(event.get("total") or 0),
+            "stats": dict(event.get("stats") or {}),
+        })
+
+
+def _run_startup_backfill_task() -> None:
+    from .startup_backfill import run_startup_backfill
+
+    with _STARTUP_BACKFILL_LOCK:
+        _STARTUP_BACKFILL_STATE["status"] = "running"
+    try:
+        report = run_startup_backfill(
+            dry_run=False,
+            max_articles=settings.STARTUP_BACKFILL_MAX_ARTICLES,
+            batch_size=settings.STARTUP_BACKFILL_BATCH_SIZE,
+            workers=settings.STARTUP_BACKFILL_WORKERS,
+            progress=_startup_backfill_progress,
+        )
+        sections = ("abstracts", "toc", "browser", "titles", "summary_translations")
+        with _STARTUP_BACKFILL_LOCK:
+            _STARTUP_BACKFILL_STATE.update({
+                "status": "complete",
+                "stage": "complete",
+                "processed": sum(int((report.get(section) or {}).get("processed") or 0) for section in sections),
+                "total": sum(int((report.get(section) or {}).get("total") or 0) for section in sections),
+                "stats": {
+                    section: (report.get(section) or {}).get("stats", {})
+                    for section in sections
+                },
+                "backup": report.get("backup"),
+                "error": "",
+            })
+    except Exception as exc:
+        with _STARTUP_BACKFILL_LOCK:
+            _STARTUP_BACKFILL_STATE.update({
+                "status": "error",
+                "error": type(exc).__name__,
+            })
+
+
+def _schedule_startup_backfill(background_tasks: BackgroundTasks) -> None:
+    if not settings.STARTUP_BACKFILL_ENABLED:
+        return
+    with _STARTUP_BACKFILL_LOCK:
+        if _STARTUP_BACKFILL_STATE["status"] != "idle":
+            return
+        _STARTUP_BACKFILL_STATE["status"] = "queued"
+    background_tasks.add_task(_run_startup_backfill_task)
+
+
+def _previous_unread_query(db: Session):
+    return db.query(Article).filter(
+        Article.status == "unread",
+        Article.starred.is_(False),
+        Article.created_at < WEB_SESSION_STARTED_AT,
+    )
+
 
 def _get_feed_stats(db: Session, feed_id: int) -> dict:
     """获取 feed 的文章统计"""
@@ -57,14 +140,21 @@ def _get_feed_stats(db: Session, feed_id: int) -> dict:
     }
 
 
+def _problem_feeds(db: Session) -> list[Feed]:
+    feeds_with_errors = db.query(Feed).filter(
+        Feed.last_error != "", Feed.last_error.isnot(None)
+    ).all()
+    return [
+        feed for feed in feeds_with_errors
+        if (info := classify_feed_error(feed)) and (info.is_error or info.is_limited)
+    ]
+
 def _get_dashboard_stats(db: Session) -> dict:
     """获取 Dashboard 统计数据"""
     today_start, today_end = day_bounds_local_naive()
 
     total_feeds = db.query(Feed).filter_by(active=True).count()
-    feeds_with_errors = db.query(Feed).filter(
-        Feed.last_error != "", Feed.last_error.isnot(None)
-    ).all()
+    feeds_with_errors = _problem_feeds(db)
     limited_feeds = [
         feed for feed in feeds_with_errors
         if (info := classify_feed_error(feed)) and info.is_limited
@@ -95,21 +185,28 @@ def _get_dashboard_stats(db: Session) -> dict:
     ).order_by(Feed.last_checked_at.desc()).first()
     last_refresh = last_feed.last_checked_at if last_feed else None
 
-    # Dashboard recommendations require both a real abstract and a TOC host
-    # verified to allow direct image loading from the local UI.
-    top5 = db.query(Article).filter(
+    today_unread = db.query(Article).filter(
         Article.status == "unread",
         Article.content_kind == "article",
-        Article.summary.isnot(None),
-        Article.summary != "",
-        Article.image_url.isnot(None),
-        Article.image_url != "",
-        or_(
-            Article.image_url.contains("ars.els-cdn.com"),
-            Article.image_url.contains("pubs.rsc.org"),
-            Article.image_url.contains("cdn.journals.aps.org"),
+        Article.created_at >= today_start,
+        Article.created_at < today_end,
+    ).all()
+    for article in today_unread:
+        relevance = float(article.relevance_score or 0.0)
+        if relevance == 0.0:
+            relevance, _reason, _matched = compute_relevance_score(
+                article.title or "",
+                article.summary or "",
+            )
+        article.dashboard_relevance_score = relevance
+    today_unread.sort(
+        key=lambda article: (
+            article.dashboard_relevance_score,
+            float(article.final_score or 0.0),
+            int(article.id or 0),
         ),
-    ).order_by(Article.final_score.desc()).limit(5).all()
+        reverse=True,
+    )
 
     return {
         "total_feeds": total_feeds,
@@ -124,7 +221,7 @@ def _get_dashboard_stats(db: Session) -> dict:
         "starred": starred,
         "high_related": high_related,
         "last_refresh": last_refresh,
-        "top5": top5,
+        "today_unread": today_unread,
         "error_feeds": error_feeds,
         "limited_feeds": limited_feeds,
     }
@@ -133,13 +230,23 @@ def _get_dashboard_stats(db: Session) -> dict:
 # ======== 页面路由 ========
 
 @app.get("/", response_class=HTMLResponse)
-async def dashboard(request: Request, db: Session = Depends(get_db)):
+async def dashboard(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     """Dashboard 首页"""
+    _schedule_startup_backfill(background_tasks)
     stats = _get_dashboard_stats(db)
     return templates.TemplateResponse("dashboard.html", {
         "request": request,
         "stats": stats,
         "now": now_local_naive(),
+        "unread_rollover": {
+            "session_id": WEB_SESSION_ID,
+            "count": _previous_unread_query(db).count(),
+        },
+        "startup_backfill_state": _startup_backfill_state(),
     })
 
 
@@ -324,6 +431,59 @@ async def daily_report_page(request: Request):
 
 # ======== 操作路由 ========
 
+@app.get("/api/startup-backfill/status")
+async def startup_backfill_status():
+    return JSONResponse(_startup_backfill_state())
+
+
+@app.post("/api/articles/ignore-previous-unread")
+async def ignore_previous_unread(
+    session_id: str = Form(...),
+    db: Session = Depends(get_db),
+):
+    """Ignore unread, unstarred articles that predate this Web session."""
+    if session_id != WEB_SESSION_ID:
+        raise HTTPException(status_code=409, detail="页面会话已过期，请刷新后重试。")
+
+    articles = _previous_unread_query(db).order_by(Article.id).all()
+    if not articles:
+        return JSONResponse({"status": "ok", "count": 0})
+
+    from .db_backup import create_consistent_backup
+
+    try:
+        backup = create_consistent_backup("before-ignore-previous-unread")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"创建数据库备份失败：{type(exc).__name__}",
+        ) from exc
+
+    action_at = now_local_naive()
+    for article in articles:
+        article.status = "ignored"
+        article.read_at = None
+        article.updated_at = action_at
+        db.add(UserAction(
+            article_id=article.id,
+            feed_id=article.feed_id,
+            action_type="ignore_previous_unread",
+            action_value=WEB_SESSION_ID,
+            created_at=action_at,
+        ))
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return JSONResponse({
+        "status": "ok",
+        "count": len(articles),
+        "backup": backup["backup"],
+    })
+
+
 @app.post("/api/article/{article_id}/action")
 async def article_action(
     article_id: int,
@@ -335,17 +495,22 @@ async def article_action(
     if not article:
         raise HTTPException(status_code=404, detail="Article not found")
 
+    action_at = now_local_naive()
     if action == "read":
         article.status = "read"
+        article.read_at = action_at
         record_action_with_session(db, article, "read")
     elif action == "unread":
         article.status = "unread"
+        article.read_at = None
         record_action_with_session(db, article, "unread")
     elif action == "ignore":
         article.status = "ignored"
+        article.read_at = None
         record_action_with_session(db, article, "ignore")
     elif action == "unignore":
         article.status = "unread"
+        article.read_at = None
         record_action_with_session(db, article, "unignore")
     elif action == "star":
         article.starred = True
@@ -362,12 +527,51 @@ async def article_action(
         db.commit()
         return JSONResponse({"status": "ok", "link": article.link})
 
-    article.updated_at = now_local_naive()
+    article.updated_at = action_at
     db.commit()
 
     # 获取来源页面的 referer
     return JSONResponse({"status": "ok", "article_id": article_id})
 
+@app.post("/api/article/{article_id}/translate-summary")
+async def translate_article_summary(
+    article_id: int,
+    db: Session = Depends(get_db),
+):
+    """Translate one stored complete English summary into Chinese."""
+    article = db.query(Article).filter_by(id=article_id).first()
+    if not article:
+        raise HTTPException(status_code=404, detail="Article not found")
+    if not (article.summary or "").strip():
+        return JSONResponse({"status": "error", "message": "该文章没有可翻译的英文摘要。"}, status_code=400)
+    if article.abstract_quality != "complete":
+        return JSONResponse({"status": "error", "message": "仅支持翻译 complete 质量的摘要。"}, status_code=400)
+
+    from .translation import translate_summary_with_audit
+
+    result = translate_summary_with_audit(article.summary)
+    if not result.ok:
+        messages = {
+            "not_configured": "摘要翻译后端未配置。",
+            "timeout": "摘要翻译请求超时，请稍后重试。",
+            "http_status": "摘要翻译服务返回错误状态。",
+            "empty_translation": "摘要翻译服务返回空译文。",
+            "parse_error": "摘要翻译响应解析失败。",
+        }
+        return JSONResponse({
+            "status": "error",
+            "message": messages.get(result.error_type, "摘要翻译失败。"),
+            "error_type": result.error_type,
+        }, status_code=400)
+
+    article.summary_zh = result.text
+    article.updated_at = now_local_naive()
+    db.commit()
+    return JSONResponse({
+        "status": "ok",
+        "message": "摘要翻译已保存。",
+        "summary_zh": result.text,
+    })
 
 @app.post("/api/article/{article_id}/enrich")
 async def enrich_article_abstract(
@@ -404,6 +608,7 @@ async def feed_bulk_action(
         count = 0
         for article in articles:
             article.status = "ignored"
+            article.read_at = None
             article.updated_at = now_local_naive()
             record_action_with_session(
                 db,
@@ -424,8 +629,10 @@ async def feed_bulk_action(
 
         count = 0
         for article in articles:
+            action_at = now_local_naive()
             article.status = "read"
-            article.updated_at = now_local_naive()
+            article.read_at = action_at
+            article.updated_at = action_at
             record_action_with_session(
                 db,
                 article,
@@ -447,6 +654,43 @@ async def refresh_all():
     result = refresh_all_feeds()
     result["status"] = "ok"
     return JSONResponse(result)
+
+
+@app.post("/api/feeds/retry-problem")
+async def retry_problem_feeds(db: Session = Depends(get_db)):
+    """Retry feeds currently shown in the dashboard problem list."""
+    targets = _problem_feeds(db)
+    feed_ids = [int(feed.id) for feed in targets]
+    if not feed_ids:
+        return JSONResponse({"status": "ok", "count": 0, "retried": [], "backup": None})
+
+    from .db_backup import create_consistent_backup
+    from .parser import refresh_single_feed
+
+    backup = create_consistent_backup("before-retry-problem-feeds")
+    retried = []
+    success = 0
+    failed = 0
+    new_articles = 0
+    for feed_id in feed_ids:
+        result = refresh_single_feed(feed_id)
+        error = result.get("error") or ""
+        if error:
+            failed += 1
+        else:
+            success += 1
+        new_articles += int(result.get("new_articles") or 0)
+        retried.append(result)
+
+    return JSONResponse({
+        "status": "ok",
+        "count": len(feed_ids),
+        "success": success,
+        "failed": failed,
+        "new_articles": new_articles,
+        "backup": backup,
+        "retried": retried,
+    })
 
 
 @app.post("/api/refresh/{feed_id}")

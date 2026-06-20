@@ -40,15 +40,40 @@ def _migrate_add_columns():
         ("rss_summary", "TEXT DEFAULT ''"),
         ("abstract_quality", "VARCHAR(20) DEFAULT 'missing'"),
         ("content_kind", "VARCHAR(20) DEFAULT 'article'"),
+        ("summary_zh", "TEXT DEFAULT ''"),
+        ("read_at", "DATETIME"),
+        ("related_article_doi", "VARCHAR(500) DEFAULT ''"),
+        ("related_article_url", "VARCHAR(2000) DEFAULT ''"),
+        ("related_match_reason", "TEXT DEFAULT ''"),
     ]
     with engine.connect() as conn:
         # 获取已有列名
         result = conn.execute(text("PRAGMA table_info(articles)"))
         existing = {row[1] for row in result}
-        for col_name, col_type in column_defs:
-            if col_name not in existing:
-                conn.execute(text(f"ALTER TABLE articles ADD COLUMN {col_name} {col_type}"))
-                print(f"  [MIGRATE] 添加列 articles.{col_name}")
+        missing = [(name, definition) for name, definition in column_defs if name not in existing]
+        if missing and settings.DB_PATH.exists() and settings.DB_PATH.stat().st_size:
+            from .db_backup import create_consistent_backup
+
+            backup = create_consistent_backup("before-schema-migration")
+            print(f"  [BACKUP] 迁移前备份: {backup['backup']}")
+        for col_name, col_type in missing:
+            conn.execute(text(f"ALTER TABLE articles ADD COLUMN {col_name} {col_type}"))
+            print(f"  [MIGRATE] 添加列 articles.{col_name}")
+        if any(name == "read_at" for name, _definition in missing):
+            conn.execute(text("""
+                UPDATE articles
+                SET read_at = COALESCE(
+                    (
+                        SELECT MAX(user_actions.created_at)
+                        FROM user_actions
+                        WHERE user_actions.article_id = articles.id
+                          AND user_actions.action_type IN ('read', 'bulk_mark_read_in_feed')
+                    ),
+                    updated_at,
+                    created_at
+                )
+                WHERE status = 'read' AND read_at IS NULL
+            """))
         conn.commit()
 
 

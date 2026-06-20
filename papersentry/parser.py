@@ -3,6 +3,8 @@
 import re
 import json
 import hashlib
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from typing import Optional
@@ -34,6 +36,9 @@ from .db import SessionLocal, get_session
 from .feeds import get_feed_fallback
 from .models import Feed, Article
 from .time_utils import now_local_naive, to_local_naive
+
+_CROSSREF_FALLBACK_GATE = threading.Lock()
+_CROSSREF_FALLBACK_LAST_REQUEST = 0.0
 
 
 def _make_guid(link: str, title: str) -> str:
@@ -151,7 +156,7 @@ def discover_remote_toc_image(link: str) -> str:
     from .page_toc_workflow import validate_remote_image
 
     with requests.Session() as session:
-        session.trust_env = False  # Ignore Windows/system proxy settings
+        session.trust_env = not settings.IGNORE_SYSTEM_PROXY
         session.headers.update({"User-Agent": settings.USER_AGENT})
         for candidate in _remote_toc_candidates(link):
             valid, _error = validate_remote_image(candidate, session=session)
@@ -929,6 +934,39 @@ def _crossref_date(item: dict) -> str:
     return ""
 
 
+def _make_request_session() -> requests.Session:
+    session = requests.Session()
+    session.trust_env = not settings.IGNORE_SYSTEM_PROXY
+    session.headers.update({"User-Agent": settings.USER_AGENT})
+    return session
+
+
+def _crossref_fallback_get(session: requests.Session, endpoint: str, params: dict) -> requests.Response:
+    global _CROSSREF_FALLBACK_LAST_REQUEST
+    for attempt in range(2):
+        with _CROSSREF_FALLBACK_GATE:
+            min_interval = max(0.0, settings.CROSSREF_MIN_INTERVAL)
+            elapsed = time.monotonic() - _CROSSREF_FALLBACK_LAST_REQUEST
+            if elapsed < min_interval:
+                time.sleep(min_interval - elapsed)
+            _CROSSREF_FALLBACK_LAST_REQUEST = time.monotonic()
+        response = session.get(
+            endpoint,
+            params=params,
+            timeout=settings.REQUEST_TIMEOUT,
+        )
+        if response.status_code != 429 or attempt == 1:
+            return response
+        retry_after = response.headers.get("Retry-After", "")
+        try:
+            delay = float(retry_after)
+        except ValueError:
+            delay = max(2.0, settings.CROSSREF_MIN_INTERVAL * 2)
+        response.close()
+        time.sleep(min(delay, 30.0))
+    return response
+
+
 def _fetch_crossref_entries(feed: Feed, fallback: dict) -> list[dict]:
     """Fetch journal works from Crossref when a publisher RSS blocks access."""
     issn = fallback.get("issn", "").strip()
@@ -937,22 +975,20 @@ def _fetch_crossref_entries(feed: Feed, fallback: dict) -> list[dict]:
 
     from_date = date.today() - timedelta(days=settings.CROSSREF_LOOKBACK_DAYS)
     endpoint = f"https://api.crossref.org/journals/{quote(issn)}/works"
-    response = requests.get(
-        endpoint,
-        params={
-            "filter": f"from-pub-date:{from_date.isoformat()}",
-            "rows": settings.CROSSREF_ROWS,
-            "sort": "published",
-            "order": "desc",
-            "select": (
-                "DOI,title,URL,abstract,published-online,published-print,"
-                "published,created,publisher,type"
-            ),
-        },
-        headers={"User-Agent": settings.USER_AGENT},
-        timeout=settings.REQUEST_TIMEOUT,
-        proxies={"http": None, "https": None},
-    )
+    params = {
+        "filter": f"from-pub-date:{from_date.isoformat()}",
+        "rows": settings.CROSSREF_ROWS,
+        "sort": "published",
+        "order": "desc",
+        "select": (
+            "DOI,title,URL,abstract,published-online,published-print,"
+            "published,created,publisher,type"
+        ),
+    }
+    if settings.CROSSREF_MAILTO:
+        params["mailto"] = settings.CROSSREF_MAILTO
+    with _make_request_session() as session:
+        response = _crossref_fallback_get(session, endpoint, params)
     response.raise_for_status()
 
     entries = []
@@ -978,18 +1014,15 @@ def _fetch_crossref_entries(feed: Feed, fallback: dict) -> list[dict]:
 
 def _fetch_entries(feed: Feed) -> tuple[list, str]:
     """Fetch RSS entries, falling back to Crossref when configured."""
-    headers = {"User-Agent": settings.USER_AGENT}
-    _no_proxy = {"http": None, "https": None}
     try:
-        response = requests.get(
-            feed.url,
-            headers=headers,
-            timeout=settings.REQUEST_TIMEOUT,
-            allow_redirects=True,
-            proxies=_no_proxy,
-        )
-        response.raise_for_status()
-        return list(feedparser.parse(response.content).entries), "rss"
+        with _make_request_session() as session:
+            response = session.get(
+                feed.url,
+                timeout=settings.REQUEST_TIMEOUT,
+                allow_redirects=True,
+            )
+            response.raise_for_status()
+            return list(feedparser.parse(response.content).entries), "rss"
     except requests.RequestException as rss_error:
         fallback = get_feed_fallback(feed.url)
         if fallback.get("provider") != "crossref":
@@ -1050,7 +1083,7 @@ def _classify_fetch_error(e: Exception) -> str:
     return f"未知错误: {type(e).__name__}: {e}"
 
 
-def fetch_feed(feed: Feed) -> tuple[int, int, str]:
+def _fetch_feed_result(feed: Feed) -> tuple[int, int, str, list[int]]:
     """
     抓取单个 RSS 源的新文章
 
@@ -1061,7 +1094,7 @@ def fetch_feed(feed: Feed) -> tuple[int, int, str]:
     新文章 title_zh 留空，后续由 translate-titles 命令补齐。
     """
     error_msg = ""
-    new_count = 0
+    new_article_ids: list[int] = []
     total_entries = 0
 
     try:
@@ -1069,7 +1102,7 @@ def fetch_feed(feed: Feed) -> tuple[int, int, str]:
         total_entries = len(entries)
         prepared = [_prepare_article_fields(feed.id, e) for e in entries]
 
-        new_count = _store_feed_entries(feed, prepared, source)
+        new_article_ids = _store_feed_entries_with_ids(feed, prepared, source)
 
     except Exception as e:
         error_msg = _classify_fetch_error(e)
@@ -1086,15 +1119,21 @@ def fetch_feed(feed: Feed) -> tuple[int, int, str]:
         except Exception:
             pass
 
+    return len(new_article_ids), total_entries, error_msg, new_article_ids
+
+
+def fetch_feed(feed: Feed) -> tuple[int, int, str]:
+    """抓取单个 RSS 源，保留原有三元组返回契约。"""
+    new_count, total_entries, error_msg, _article_ids = _fetch_feed_result(feed)
     return new_count, total_entries, error_msg
 
 
-def _store_feed_entries(feed: Feed, prepared: list[dict], source: str) -> int:
+def _store_feed_entries_with_ids(feed: Feed, prepared: list[dict], source: str) -> list[int]:
     """把预处理好的文章字段写入数据库（纯 DB 操作，无网络调用）。
 
-    Returns: 新增文章数
+    Returns: 新增文章 ID
     """
-    new_count = 0
+    new_article_ids: list[int] = []
     with get_session() as session:
         for fields in prepared:
             link = fields["link"]
@@ -1142,7 +1181,8 @@ def _store_feed_entries(feed: Feed, prepared: list[dict], source: str) -> int:
                 updated_at=now_local_naive(),
             )
             session.add(article)
-            new_count += 1
+            session.flush()
+            new_article_ids.append(int(article.id))
 
         # 更新 feed 状态
         db_feed = session.query(Feed).filter_by(id=feed.id).first()
@@ -1154,7 +1194,67 @@ def _store_feed_entries(feed: Feed, prepared: list[dict], source: str) -> int:
             if source == "crossref":
                 print(f"  [OK] {feed.title}: 已使用 Crossref 回退")
 
-    return new_count
+    return new_article_ids
+
+
+def _store_feed_entries(feed: Feed, prepared: list[dict], source: str) -> int:
+    """兼容旧调用方：写入 feed 条目并返回新增数量。"""
+    return len(_store_feed_entries_with_ids(feed, prepared, source))
+
+
+def _postprocess_new_articles(article_ids: list[int]) -> dict:
+    """Score and translate only articles inserted by the current refresh."""
+    unique_ids = list(dict.fromkeys(int(article_id) for article_id in article_ids))
+    if not unique_ids:
+        return {
+            "status": "skipped",
+            "articles": 0,
+            "scored": 0,
+            "titles": {"selected": 0, "translated": 0, "failed": 0},
+            "summaries": {"selected": 0, "translated": 0, "failed": 0},
+        }
+
+    from .db_backup import create_consistent_backup
+    from .scorer import score_article
+    from .translation import backfill_summary_translations, backfill_title_translations
+
+    backup = create_consistent_backup("before-new-article-postprocess")
+    scored = 0
+    with get_session() as session:
+        articles = session.query(Article).filter(Article.id.in_(unique_ids)).all()
+        for article in articles:
+            score_article(article, session)
+            article.updated_at = now_local_naive()
+            scored += 1
+
+    title_report = backfill_title_translations(
+        article_ids=unique_ids,
+        workers=settings.TRANSLATE_TITLE_WORKERS,
+        dry_run=False,
+        create_backup=False,
+    )
+    summary_report = backfill_summary_translations(
+        article_ids=unique_ids,
+        workers=settings.TRANSLATE_SUMMARY_WORKERS,
+        dry_run=False,
+        create_backup=False,
+    )
+
+    def counts(report: dict) -> dict:
+        return {
+            "selected": int(report.get("selected") or 0),
+            "translated": int(report.get("translated") or 0),
+            "failed": int(report.get("failed") or 0),
+        }
+
+    return {
+        "status": "ok",
+        "articles": len(unique_ids),
+        "scored": scored,
+        "titles": counts(title_report),
+        "summaries": counts(summary_report),
+        "backup": backup.get("backup", ""),
+    }
 
 
 def backfill_article_images(limit: int | None = None) -> dict:
@@ -1440,7 +1540,7 @@ def refresh_all_feeds(max_workers: int = 8) -> dict:
     刷新所有活跃的 RSS 源
 
     抓取（网络 IO + 预处理）并发执行，入库串行，避免并发写 SQLite 冲突。
-    翻译不再在此阻塞，新标题由 translate-titles 命令补齐。
+    新文章入库后统一评分，并补齐标题和完整摘要的中文翻译。
 
     Returns:
         {
@@ -1464,7 +1564,9 @@ def refresh_all_feeds(max_workers: int = 8) -> dict:
         "failed_feeds": 0,
         "new_articles": 0,
         "errors": [],
+        "postprocess": {},
     }
+    new_article_ids: list[int] = []
 
     # 并发抓取 + 预处理
     fetch_results: list[tuple[Feed, list[dict], str, int, str]] = []
@@ -1496,10 +1598,14 @@ def refresh_all_feeds(max_workers: int = 8) -> dict:
                 pass
             continue
 
-        new_count = _store_feed_entries(feed, prepared, source)
+        stored_ids = _store_feed_entries_with_ids(feed, prepared, source)
+        new_article_ids.extend(stored_ids)
+        new_count = len(stored_ids)
         result["success_feeds"] += 1
         result["new_articles"] += new_count
         print(f"  -> 新增 {new_count} 篇 (共 {total} 条)")
+
+    result["postprocess"] = _postprocess_new_articles(new_article_ids)
 
     print(f"\n[DONE] 刷新完成: {result['success_feeds']}/{result['total_feeds']} 成功, "
           f"新增 {result['new_articles']} 篇文章, {result['failed_feeds']} 个源失败")
@@ -1516,7 +1622,9 @@ def refresh_single_feed(feed_id: int) -> dict:
 
         feed_title = feed.title
         print(f"[FETCH] {feed_title} ...")
-        new_count, total, error = fetch_feed(feed)
+        new_count, total, error, new_article_ids = _fetch_feed_result(feed)
+
+    postprocess = _postprocess_new_articles(new_article_ids)
 
     return {
         "feed_id": feed_id,
@@ -1524,6 +1632,7 @@ def refresh_single_feed(feed_id: int) -> dict:
         "new_articles": new_count,
         "total_entries": total,
         "error": error,
+        "postprocess": postprocess,
     }
 
 

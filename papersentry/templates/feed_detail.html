@@ -99,8 +99,8 @@
                 <span>期刊 {{ "%.1f"|format(article.journal_priority_score) }}</span>
             </div>
             {% if article.reason %}<p class="article-reason">{{ article.reason[:160] }}</p>{% endif %}
-            {% if article.summary %}
-            <p class="article-summary abstract-preview">{{ article.summary }}</p>
+            {% if article.summary_zh or article.summary %}
+            <p class="article-summary abstract-preview">{{ article.summary_zh or article.summary }}</p>
             {% elif article.rss_summary %}
             <p class="article-summary abstract-preview rss-only">{{ article.rss_summary }}</p>
             {% else %}

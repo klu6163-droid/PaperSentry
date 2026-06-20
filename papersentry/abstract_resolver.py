@@ -64,11 +64,13 @@ _BROWSER_UA = (
 _thread_local = threading.local()
 _CROSSREF_CACHE_DIR = settings.DB_PATH.parent / "cache" / "crossref"
 _CROSSREF_CACHE_TTL = 30 * 24 * 60 * 60
+_CROSSREF_GATE = threading.Lock()
+_CROSSREF_LAST_REQUEST = 0.0
 
 
 def _make_http_session() -> requests.Session:
     session = requests.Session()
-    session.trust_env = False  # Ignore Windows/system proxy settings
+    session.trust_env = not settings.IGNORE_SYSTEM_PROXY
     retry = Retry(
         total=2,
         connect=1,
@@ -98,6 +100,7 @@ def _fetch_page(
     timeout: int = 20,
     session: requests.Session | None = None,
     include_external: bool = True,
+    include_browser: bool = False,
 ) -> dict:
     """Fetch a public article HTML page without bypassing access controls."""
     result = {"status_code": None, "final_url": url, "html": "", "error": ""}
@@ -148,6 +151,18 @@ def _cache_path(kind: str, value: str) -> Path:
     return _CROSSREF_CACHE_DIR / f"{digest}.json"
 
 
+def _crossref_wait() -> None:
+    global _CROSSREF_LAST_REQUEST
+    min_interval = max(0.0, settings.CROSSREF_MIN_INTERVAL)
+    if min_interval <= 0:
+        return
+    with _CROSSREF_GATE:
+        elapsed = time.time() - _CROSSREF_LAST_REQUEST
+        if elapsed < min_interval:
+            time.sleep(min_interval - elapsed)
+        _CROSSREF_LAST_REQUEST = time.time()
+
+
 def _crossref_json(
     kind: str,
     value: str,
@@ -165,8 +180,12 @@ def _crossref_json(
         pass
 
     client = session or get_http_session()
+    query_params = dict(params or {})
+    if settings.CROSSREF_MAILTO and "mailto" not in query_params:
+        query_params["mailto"] = settings.CROSSREF_MAILTO
+    _crossref_wait()
     try:
-        response = client.get(url, params=params, timeout=15)
+        response = client.get(url, params=query_params or None, timeout=15)
     except requests.exceptions.Timeout:
         return None, None, "timeout: Crossref 15s"
     except requests.exceptions.ConnectionError as exc:
@@ -1026,9 +1045,8 @@ def _extract_from_crossref(doi: str) -> tuple[str, str, str]:
     clean_abstract_text, is_valid_abstract = _get_cleaner()
 
     try:
-        resp = requests.get(
+        resp = get_http_session().get(
             f"https://api.crossref.org/works/{doi}",
-            headers={"User-Agent": settings.USER_AGENT},
             timeout=15,
         )
         if resp.status_code != 200:
@@ -1065,10 +1083,9 @@ def _extract_from_crossref_by_title(title: str) -> tuple[str, str, str, str]:
     clean_abstract_text, is_valid_abstract = _get_cleaner()
 
     try:
-        resp = requests.get(
+        resp = get_http_session().get(
             "https://api.crossref.org/works",
             params={"query.title": title, "rows": 1},
-            headers={"User-Agent": settings.USER_AGENT},
             timeout=15,
         )
         if resp.status_code != 200:
@@ -1170,6 +1187,7 @@ def resolve_abstract(
     doi: str = "",
     session: requests.Session | None = None,
     include_external: bool = True,
+    include_browser: bool = False,
 ) -> dict:
     """Collect every available candidate, then make one auditable decision."""
     candidates: list[AbstractCandidate] = []
@@ -1273,6 +1291,21 @@ def resolve_abstract(
             session=session or get_http_session(),
         ))
 
+    browser_result = {}
+    best_before_browser, _preview_before_browser = choose_best_candidate(_dedupe_candidates(candidates))
+    if include_browser and best_before_browser is None and url and lookup_doi:
+        from .camoufox_resolver import resolve_with_camoufox
+
+        browser_result = resolve_with_camoufox(url, title, lookup_doi)
+        if browser_result.get("status") == "ok":
+            for item in browser_result.get("candidates", []):
+                try:
+                    candidates.append(AbstractCandidate(**item))
+                except TypeError as exc:
+                    errors.append(f"browser_candidate: invalid schema: {exc}")
+        elif browser_result.get("error"):
+            errors.append(f"browser_fetch: {browser_result.get('error')}")
+
     candidates = _dedupe_candidates(candidates)
     best, preview = choose_best_candidate(candidates)
     profile = source_profile(best.source if best else "none")
@@ -1314,6 +1347,7 @@ def resolve_abstract(
         "related_article_doi": related_doi_value,
         "related_article_url": related_url_value,
         "related_match_reason": related_reason_value,
+        "browser_toc_candidates": browser_result.get("toc_candidates", []) if browser_result else [],
         "decision_reason": (
             f"selected {best.source} rank={best.source_rank} "
             f"confidence={best.confidence:.2f} boundary={best.boundary}"

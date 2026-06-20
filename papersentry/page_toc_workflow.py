@@ -124,30 +124,45 @@ def validate_remote_image(
     image_url: str,
     *,
     session: requests.Session | None = None,
+    referer: str = "",
 ) -> tuple[bool, str]:
     """Validate a bounded image prefix without reading a complete media file."""
     client = session or get_http_session()
-    response = None
-    try:
-        response = client.get(
-            image_url,
-            headers={"Range": "bytes=0-65535"},
-            timeout=(5, 10),
-            stream=True,
-            allow_redirects=True,
-        )
-        if response.status_code not in {200, 206}:
-            return False, f"image HTTP {response.status_code}"
-        content_type = response.headers.get("Content-Type", "").split(";", 1)[0]
-        prefix = next(response.iter_content(chunk_size=64 * 1024), b"")
-        if not _valid_image_prefix(prefix, content_type):
-            return False, f"invalid image payload ({content_type or 'unknown'})"
-        return True, ""
-    except requests.RequestException as exc:
-        return False, f"image request failed: {type(exc).__name__}: {exc}"
-    finally:
-        if response is not None:
-            response.close()
+    base_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    }
+    if referer:
+        base_headers["Referer"] = referer
+    attempts = [
+        {**base_headers, "Range": "bytes=0-65535"},
+        base_headers,
+    ]
+    last_error = ""
+    for headers in attempts:
+        response = None
+        try:
+            response = client.get(
+                image_url,
+                headers=headers,
+                timeout=(5, 10),
+                stream=True,
+                allow_redirects=True,
+            )
+            if response.status_code not in {200, 206}:
+                last_error = f"image HTTP {response.status_code}"
+                continue
+            content_type = response.headers.get("Content-Type", "").split(";", 1)[0]
+            prefix = next(response.iter_content(chunk_size=64 * 1024), b"")
+            if not _valid_image_prefix(prefix, content_type):
+                last_error = f"invalid image payload ({content_type or 'unknown'})"
+                continue
+            return True, ""
+        except requests.RequestException as exc:
+            last_error = f"image request failed: {type(exc).__name__}: {exc}"
+        finally:
+            if response is not None:
+                response.close()
+    return False, last_error or "image validation failed"
 
 
 def resolve_official_page_toc(
