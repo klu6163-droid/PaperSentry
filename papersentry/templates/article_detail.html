@@ -50,10 +50,16 @@
             {% endif %}
             {% if article.abstract_error %}<p class="meta-note warning-text">摘要抓取错误：{{ article.abstract_error[:300] }}</p>{% endif %}
             {% if article.summary_zh %}
-            <div class="summary-zh">{{ article.summary_zh }}</div>
+            <div class="summary-zh" id="summary-zh">{{ article.summary_zh }}</div>
+            {% elif article.summary and article.abstract_quality == 'complete' %}
+            <div class="summary-tools">
+                <button type="button" class="btn btn-quiet" id="translate-summary-button" onclick="translateSummary({{ article.id }})">翻译摘要</button>
+                <span class="meta-note" id="translate-summary-status"></span>
+            </div>
+            <div class="summary-zh" id="summary-zh" hidden></div>
             {% endif %}
             {% if article.summary %}
-            <details class="summary-en-details" open>
+            <details class="summary-en-details" {% if not article.summary_zh %}open{% endif %}>
                 <summary>英文原文</summary>
                 <div class="summary-text" lang="en">{{ article.summary }}</div>
             </details>
@@ -164,4 +170,33 @@
         </section>
     </aside>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    async function translateSummary(articleId) {
+        const button = document.getElementById('translate-summary-button');
+        const status = document.getElementById('translate-summary-status');
+        const output = document.getElementById('summary-zh');
+        if (!button || !status || !output) return;
+        button.disabled = true;
+        status.textContent = '正在翻译';
+        try {
+            const resp = await fetch(`/api/article/${articleId}/translate-summary`, {method: 'POST'});
+            const data = await resp.json();
+            if (!resp.ok || data.status !== 'ok') {
+                throw new Error(data.message || '摘要翻译失败');
+            }
+            output.textContent = data.summary_zh || '';
+            output.hidden = false;
+            button.hidden = true;
+            status.textContent = data.message || '摘要翻译已保存';
+            showToast('摘要翻译已保存');
+        } catch (error) {
+            button.disabled = false;
+            status.textContent = error.message;
+            showToast(error.message, 'error');
+        }
+    }
+</script>
 {% endblock %}

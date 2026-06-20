@@ -610,6 +610,221 @@ def enrich_abstracts_bounded(
         "records": records,
     }
 
+@dataclass(slots=True)
+class _BrowserInput:
+    id: int
+    title: str
+    doi: str
+    link: str
+
+
+def _resolve_browser_input(item: _BrowserInput) -> tuple[int, dict]:
+    from .camoufox_resolver import resolve_with_camoufox
+
+    return item.id, resolve_with_camoufox(
+        item.link,
+        item.title,
+        item.doi,
+        explicit_run=True,
+    )
+
+
+def discover_browser_metadata(
+    *,
+    feed_id: int | None = None,
+    article_id: int | None = None,
+    article_ids: list[int] | None = None,
+    limit: int = 5,
+    dry_run: bool = True,
+    workers: int | None = None,
+    batch_size: int = 5,
+    force: bool = False,
+    create_backup: bool = True,
+) -> dict:
+    """Explicit, bounded browser fallback for public ACS pages.
+
+    Normal enrichment never calls this path. It is deliberately scoped to one
+    article or one feed and capped at 10 records to keep Camoufox from becoming
+    a general-purpose crawler.
+    """
+    explicit_ids = [int(value) for value in (article_ids or [])]
+    if feed_id is None and article_id is None and not explicit_ids:
+        return {
+            "mode": "dry-run-browser-metadata" if dry_run else "apply-browser-metadata",
+            "checked": 0,
+            "stats": {"error": 1},
+            "records": [],
+            "error": "specify --article-id, --article-ids or --feed-id",
+        }
+
+    max_limit = min(max(1, limit or 5), 10)
+    read_session = SessionLocal()
+    try:
+        query = read_session.query(Article).join(Feed, Article.feed_id == Feed.id).filter(
+            Article.content_kind == "article",
+            Article.doi.startswith("10.1021/"),
+        )
+        if explicit_ids:
+            query = query.filter(Article.id.in_(explicit_ids))
+        if article_id is not None:
+            query = query.filter(Article.id == article_id)
+        if feed_id is not None:
+            query = query.filter(Article.feed_id == feed_id)
+        query = query.order_by(
+            Article.starred.desc(),
+            Article.final_score.desc(),
+            Article.published_at.desc(),
+            Article.id.desc(),
+        )
+        rows = query.limit(max_limit).all()
+        inputs = [
+            _BrowserInput(
+                row.id,
+                row.title or "",
+                row.doi or "",
+                f"https://pubs.acs.org/doi/{row.doi}" if (row.doi or "").lower().startswith("10.1021/") else (row.link or ""),
+            )
+            for row in rows
+            if row.doi
+        ]
+    finally:
+        read_session.close()
+
+    backup = None
+    if not dry_run and inputs and create_backup:
+        from .db_backup import create_consistent_backup
+
+        backup = create_consistent_backup("before-browser-metadata")
+
+    resolved: dict[int, dict] = {}
+    max_workers = max(1, min(workers or 1, 1))
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {executor.submit(_resolve_browser_input, item): item.id for item in inputs}
+        for future in as_completed(futures):
+            article_id_value = futures[future]
+            try:
+                resolved[article_id_value] = future.result()[1]
+            except Exception as exc:
+                resolved[article_id_value] = {
+                    "status": "error",
+                    "abstract": "",
+                    "abstract_source": "none",
+                    "image_url": "",
+                    "error": f"resolver_error: {type(exc).__name__}: {exc}",
+                    "candidates": [],
+                    "toc_candidates": [],
+                }
+
+    from .page_toc_workflow import validate_remote_image
+
+    stats = Counter()
+    source_stats = Counter()
+    records = []
+    step = max(1, min(batch_size, 10))
+    for offset in range(0, len(inputs), step):
+        batch = inputs[offset:offset + step]
+        session = SessionLocal()
+        try:
+            by_id = {
+                article.id: article
+                for article in session.query(Article).filter(
+                    Article.id.in_([item.id for item in batch])
+                ).all()
+            }
+            for item in batch:
+                article = by_id[item.id]
+                result = resolved[item.id]
+                old_text = article.summary or article.rss_summary or ""
+                old_quality = article.abstract_quality or "missing"
+                old_source = article.abstract_source or "(empty)"
+                action = "not_found"
+                changed = False
+                image_action = "unchanged"
+                image_error = ""
+
+                resolution = {
+                    "abstract": result.get("abstract", "") or "",
+                    "abstract_raw": result.get("abstract_raw", "") or "",
+                    "abstract_source": result.get("abstract_source", "none") or "none",
+                    "abstract_error": result.get("error", "") or "",
+                    "rss_summary": "",
+                    "doi_found": "",
+                }
+                if resolution["abstract"]:
+                    action, changed = _apply_resolution(article, resolution, force=force)
+                elif result.get("error"):
+                    if not dry_run:
+                        article.abstract_error = str(result.get("error"))[:4000]
+                        changed = True
+                    action = result.get("status", "error")
+
+                image_url = result.get("image_url", "") or ""
+                if image_url and not (article.image_url or ""):
+                    browser_validated = (
+                        bool(result.get("image_browser_validated"))
+                        and str(result.get("image_source", "")).startswith("publisher_browser:acs:")
+                    )
+                    if browser_validated:
+                        valid = True
+                    else:
+                        valid, image_error = validate_remote_image(image_url, referer=item.link)
+                    if valid:
+                        image_action = "would_fill" if dry_run else "filled"
+                        if not dry_run:
+                            article.image_url = image_url
+                            changed = True
+                    else:
+                        image_action = "invalid"
+                elif image_url:
+                    image_action = "already_present"
+
+                stats[action] += 1
+                if changed:
+                    stats["would_change" if dry_run else "changed"] += 1
+                if image_action != "unchanged":
+                    stats[f"toc_{image_action}"] += 1
+                source_stats[result.get("abstract_source", "none")] += 1
+                records.append({
+                    "article_id": article.id,
+                    "title": article.title,
+                    "doi": article.doi,
+                    "journal": article.feed.title if article.feed else "",
+                    "old_quality": old_quality,
+                    "new_quality": article.abstract_quality,
+                    "old_source": old_source,
+                    "new_source": result.get("abstract_source", "none"),
+                    "source_label": result.get("abstract_source_label", "摘要缺失"),
+                    "reliability": result.get("abstract_reliability", "低"),
+                    "action": action,
+                    "old_text": old_text[:500],
+                    "new_text": (result.get("abstract") or "")[:500],
+                    "toc_action": image_action,
+                    "toc_url": image_url,
+                    "toc_source": result.get("image_source", ""),
+                    "toc_error": image_error,
+                    "status": result.get("status", ""),
+                    "status_code": result.get("status_code"),
+                    "error": result.get("error", "")[:500],
+                    "candidate_count": len(result.get("candidates", [])),
+                })
+            if dry_run:
+                session.rollback()
+            else:
+                session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    return {
+        "mode": "dry-run-browser-metadata" if dry_run else "apply-browser-metadata",
+        "checked": len(inputs),
+        "backup": backup,
+        "stats": dict(stats),
+        "source": dict(source_stats.most_common()),
+        "records": records,
+    }
 
 def print_json_report(report: dict) -> None:
     import sys

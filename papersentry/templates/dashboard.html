@@ -11,12 +11,18 @@
         {% if stats.last_refresh %}
         <span class="refresh-note">刷新时间：{{ stats.last_refresh.strftime('%Y-%m-%d %H:%M') }}</span>
         {% endif %}
+        {% if startup_backfill_state %}
+        <span class="refresh-note" id="startup-backfill-status">回填：{{ startup_backfill_state.status }}</span>
+        {% endif %}
         <button onclick="refreshAll()" class="btn btn-primary">刷新文献</button>
         <details class="action-menu">
             <summary class="btn btn-quiet">更多操作</summary>
             <div class="action-menu-panel">
                 <button onclick="rescoreAll()">重新计算评分</button>
                 <button onclick="generateReport()">生成今日简报</button>
+                {% if unread_rollover and unread_rollover.count > 0 %}
+                <button onclick="promptPreviousUnread(true)">处理上次未读</button>
+                {% endif %}
                 <a href="/starred">查看星标文章</a>
                 <a href="/ignored">查看忽略文章</a>
             </div>
@@ -56,15 +62,15 @@
     <section class="reading-column">
         <div class="section-heading">
             <div>
-                <h2>资料完整推荐 Top 5</h2>
-                <p class="section-note">按总分排序，仅展示摘要和 TOC 均可用的文献</p>
+                <h2>今日未读文献</h2>
+                <p class="section-note">按相关度排序，共 {{ stats.today_unread|length }} 篇</p>
             </div>
             <a href="/feeds" class="text-link">查看全部 RSS 源</a>
         </div>
 
-        {% if stats.top5 %}
+        {% if stats.today_unread %}
         <ol class="editorial-list">
-            {% for article in stats.top5 %}
+            {% for article in stats.today_unread %}
             <li class="editorial-row">
                 <span class="row-index">{{ loop.index }}</span>
                 <a href="/article/{{ article.id }}" class="editorial-toc" aria-label="查看文章详情">
@@ -81,14 +87,14 @@
                         {% if article.feed %}<span>{{ article.feed.title }}</span>{% endif %}
                         {% if article.published_at %}<span>{{ article.published_at.strftime('%Y-%m-%d') }}</span>{% endif %}
                     </div>
-                    {% if article.summary %}
-                    <p class="editorial-summary">{{ article.summary }}</p>
+                    {% if article.summary_zh or article.summary %}
+                    <p class="editorial-summary">{{ article.summary_zh or article.summary }}</p>
                     {% else %}
                     <p class="editorial-summary unavailable">来源未提供摘要</p>
                     {% endif %}
                 </div>
                 <div class="score-column">
-                    <strong>{{ "%.1f"|format(article.final_score) }}</strong>
+                    <strong>{{ "%.1f"|format(article.dashboard_relevance_score|default(article.relevance_score)) }}</strong>
                     <span>相关度</span>
                 </div>
                 <div class="row-actions">
@@ -101,8 +107,8 @@
         </ol>
         {% else %}
         <div class="empty-state">
-            <h3>暂无推荐文章</h3>
-            <p>刷新 RSS 源并重新评分后，推荐会显示在这里。</p>
+            <h3>今日暂无未读文献</h3>
+            <p>刷新 RSS 源后，今天抓取的新文献会显示在这里。</p>
         </div>
         {% endif %}
     </section>
@@ -121,7 +127,10 @@
 
         {% if stats.error_feeds or stats.limited_feeds %}
         <div class="rail-section">
-            <h3>需要处理</h3>
+            <div class="rail-section-heading">
+                <h3>需要处理</h3>
+                <button type="button" class="btn btn-quiet btn-small" onclick="retryProblemFeeds()">一键重试</button>
+            </div>
             <div class="rail-event-list">
                 {% for feed in stats.error_feeds %}
                 <div class="rail-event danger">
@@ -142,4 +151,102 @@
         {% endif %}
     </aside>
 </div>
+{% endblock %}
+
+{% block scripts %}
+{% if startup_backfill_state %}
+<script>
+    const startupBackfillInitial = {{ startup_backfill_state|tojson }};
+
+    function startupBackfillLabel(state) {
+        if (state.status === 'disabled') return '回填：已关闭';
+        if (state.status === 'idle') return '回填：待启动';
+        if (state.status === 'queued') return '回填：已排队';
+        if (state.status === 'error') return `回填失败：${state.error || '未知错误'}`;
+        if (state.status === 'complete') return `回填完成：${state.processed}/${state.total}`;
+        const stageLabels = {
+            abstracts: '\u6458\u8981',
+            toc: 'TOC',
+            browser: 'Camoufox',
+            titles: '\u6807\u9898\u7ffb\u8bd1',
+            summary_translations: '\u6458\u8981\u7ffb\u8bd1',
+        };
+        const stage = stageLabels[state.stage] || '\u56de\u586b';
+        return `\u56de\u586b${stage}\uff1a${state.processed}/${state.total}`;
+    }
+
+    function renderStartupBackfill(state) {
+        const element = document.getElementById('startup-backfill-status');
+        if (element) element.textContent = startupBackfillLabel(state);
+    }
+
+    async function pollStartupBackfill() {
+        try {
+            const response = await fetch('/api/startup-backfill/status');
+            const state = await response.json();
+            renderStartupBackfill(state);
+            if (!['complete', 'error', 'disabled'].includes(state.status)) {
+                setTimeout(pollStartupBackfill, 3000);
+            }
+        } catch (error) {
+            const element = document.getElementById('startup-backfill-status');
+            if (element) element.textContent = '回填状态暂不可用';
+        }
+    }
+
+    renderStartupBackfill(startupBackfillInitial);
+    if (!['complete', 'error', 'disabled'].includes(startupBackfillInitial.status)) {
+        setTimeout(pollStartupBackfill, 1500);
+    }
+</script>
+{% endif %}
+{% if unread_rollover and unread_rollover.count > 0 %}
+<script>
+    const unreadRollover = {{ unread_rollover|tojson }};
+
+    async function promptPreviousUnread(force = false) {
+        const storageKey = `papersentry:unread-rollover:${unreadRollover.session_id}`;
+        if (!force && localStorage.getItem(storageKey)) {
+            return;
+        }
+        const confirmed = await askConfirmation(
+            `发现 ${unreadRollover.count} 篇本次启动前遗留的未读文献。是否全部标记为忽略？星标文章和本次启动后新增文献不会受影响。`,
+            {
+                title: '处理上次未读',
+                cancelLabel: '保留未读',
+                confirmLabel: '全部忽略',
+            },
+        );
+        localStorage.setItem(storageKey, confirmed ? 'confirmed' : 'dismissed');
+        if (!confirmed) {
+            return;
+        }
+
+        setLoading(true);
+        try {
+            const response = await fetch('/api/articles/ignore-previous-unread', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: new URLSearchParams({session_id: unreadRollover.session_id}),
+            });
+            const data = await response.json();
+            if (!response.ok || data.status !== 'ok') {
+                throw new Error(data.detail || '批量忽略失败');
+            }
+            showToast(`已忽略 ${data.count} 篇上次未读文献`);
+            setTimeout(() => location.reload(), 300);
+        } catch (error) {
+            localStorage.removeItem(storageKey);
+            setLoading(false);
+            showToast(`操作失败：${error.message}`, 'error');
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => promptPreviousUnread(), {once: true});
+    } else {
+        promptPreviousUnread();
+    }
+</script>
+{% endif %}
 {% endblock %}

@@ -72,6 +72,7 @@ class Article(Base):
     related_match_reason = Column(Text, default="")              # 匹配原因说明
     # 摘要中文翻译（英文原文仍在 summary 列）
     summary_zh = Column(Text, default="")
+    read_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=now_local_naive)
     updated_at = Column(DateTime, default=now_local_naive, onupdate=now_local_naive)
 

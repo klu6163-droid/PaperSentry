@@ -735,6 +735,23 @@ summary:focus-visible {
     font-size: 17px;
 }
 
+.rail-section-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+.rail-section-heading h3 {
+    margin: 0;
+}
+
+.btn-small {
+    padding: 6px 10px;
+    font-size: 12px;
+}
+
 .rail-event {
     padding: 12px 0;
     display: flex;
@@ -1215,6 +1232,19 @@ summary:focus-visible {
     font-size: 16px;
     line-height: 1.95;
 }
+
+.summary-tools {
+    margin: 0 0 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.summary-tools .meta-note {
+    margin: 0;
+}
+
 
 .meta-note {
     margin: 0 0 8px;

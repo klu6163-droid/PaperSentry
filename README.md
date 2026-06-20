@@ -43,7 +43,8 @@ python -m papersentry score
 python -m papersentry daily
 
 # 为历史文章补齐中文标题与 TOC 图片
-python -m papersentry translate-titles --workers 4
+python -m papersentry translate-titles --limit 20 --dry-run
+python -m papersentry translate-titles --limit 20 --apply --workers 4
 python -m papersentry enrich-images
 ```
 
@@ -51,8 +52,7 @@ python -m papersentry enrich-images
 中的期刊 ISSN 自动查询 Crossref。
 
 抓取与翻译已解耦：`refresh` 只负责抓取与入库，不会因翻译端点慢而阻塞。
-新文章的中文标题留空，再由 `python -m papersentry translate-titles --workers 4`
-单独补齐（默认用无密钥谷歌翻译端点，缓存到 `articles.title_zh`）。
+New articles keep `title_zh` empty during RSS refresh. Preview with `python -m papersentry translate-titles --limit 20 --dry-run`, then cache reviewed results with `python -m papersentry translate-titles --limit 20 --apply --workers 4`.
 
 > **分享 / 新环境提示**：默认翻译端点 `translate.googleapis.com` 无需 API key，
 > 但在某些网络环境下可能不可用。若翻译失败，文章仍正常入库与打分，仅缺中文标题；
@@ -181,6 +181,8 @@ final_score = relevance_weight * relevance_score
 
 ACS (American Chemical Society) 的 RSS 源可能会返回 403 Forbidden 错误。这是 ACS 服务器的限制，**不是程序崩溃**。
 
+可选的 Camoufox/Playwright 回退只会在 `discover-browser-metadata` 这类显式命令中运行，普通摘要补全默认关闭浏览器，`discover-browser-metadata` 会对小批 dry-run/apply 授权一次浏览器运行。它只读取无需交互即可展示的公开 HTML/meta/JSON-LD/Abstract 区块和图片元数据。遇到登录、验证码、Cloudflare challenge、订阅或机构访问提示时会返回 `access_restricted`，不会点击或绕过访问控制。
+
 **解决方案**:
 1. PaperSentry 会记录 403 错误到 `feed.last_error`
 2. Dashboard 会显示抓取失败的源
@@ -226,6 +228,17 @@ python -B -m papersentry enrich-abstracts --limit 28 --apply --workers 4 --per-d
 # 可用 --feed-id、--article-id、--article-ids、--category、--retry-errors
 # 和 --resume-after-id 控制范围、断点续跑与失败重试
 
+# 受控浏览器回退仅用于显式小批 ACS 公开页面；普通补全默认关闭且命令默认 dry-run
+# 需先在 .env 配置 PAPERSENTRY_CAMOUFOX_PYTHON/PAPERSENTRY_CAMOUFOX_EXECUTABLE
+python -B -m papersentry discover-browser-metadata --article-id 2230 --dry-run
+python -B -m papersentry discover-browser-metadata --feed-id 9 --limit 5 --dry-run
+python -B -m papersentry discover-browser-metadata --feed-id 9 --limit 5 --apply --batch-size 5
+
+# 摘要中文翻译默认只预览 complete 且缺 summary_zh 的摘要；写库必须显式 --apply
+python -B -m papersentry translate-summaries --feed-id 9 --limit 5 --dry-run
+python -B -m papersentry translate-summaries --feed-id 9 --limit 5 --apply --workers 2
+python -B -m papersentry translate-summaries --article-id 2230 --dry-run
+
 # 从官方文章页提取 DOI/题名已校验的 TOC 图片；默认 dry-run
 python -B -m papersentry discover-page-toc --feed-id 29 --limit 5 --dry-run
 python -B -m papersentry discover-page-toc --feed-id 29 --limit 5 --apply --batch-size 5
@@ -238,6 +251,108 @@ python scripts\migrate_legacy_utc_timestamps.py --dry-run
 python scripts\migrate_legacy_utc_timestamps.py --apply
 ```
 
+### Web UI 启动自动回填
+
+On the first dashboard open of each Web service session, PaperSentry freezes missing abstract, missing TOC, missing `title_zh`, and missing `summary_zh` article IDs, then attempts bounded backfill in small batches. The dashboard does not wait for network work; the header shows abstract, TOC, title translation, summary translation, and final status. Apply mode creates one `before-startup-backfill` consistent backup before writes.
+
+The automatic path first uses cached RSS data, public publisher pages, Crossref, OpenAlex, Europe PMC, Semantic Scholar, and verified public image CDNs. If those leave ACS DOI articles incomplete, an explicit startup Camoufox fallback can run for at most `PAPERSENTRY_STARTUP_BACKFILL_CAMOUFOX_LIMIT` articles (`--with-camoufox` for CLI dry-run/apply, or `.env` for Web startup). It never uses an LLM to generate English abstracts or images. Title translation may use the no-key translation endpoint; summary translation only runs when a translation backend is configured. CAPTCHA, login, Cloudflare challenge, subscription, and institutional access barriers are recorded as failures and not bypassed.
+
+```powershell
+# 小批只读验证
+python -B -m papersentry startup-backfill --limit 3 --batch-size 3 --workers 1 --dry-run
+python -B -m papersentry startup-backfill --limit 3 --batch-size 3 --workers 1 --with-camoufox --camoufox-limit 10 --dry-run
+
+# 手动执行小批；命令会先备份
+python -B -m papersentry startup-backfill --limit 10 --batch-size 5 --workers 2 --apply
+```
+
+Each service session tries at most 5000 candidates per stage by default: abstracts, TOC, title translation, and summary translation. Tune or disable this with `.env` `PAPERSENTRY_STARTUP_BACKFILL_*`. Articles that cannot be filled from trusted public sources or configured translation backends remain missing rather than guessed.
+
+### 数据保留与空间管理
+
+`retention-cleanup` 默认只预览，不写库、不删文件。候选仅包括已读/已忽略、未星标且最后状态时间超过保留期的文章；未读和星标始终保留。每轮最多处理 5000 篇，旧数据库首次增加 `read_at` 前会自动创建 `before-schema-migration` 一致性备份。
+
+```powershell
+# 预览 7 天策略和预计释放空间
+python -B -m papersentry retention-cleanup --days 7 --backup-days 7 --dry-run
+
+# 检查 records/files 后再执行；命令会先创建 before-retention-cleanup 备份
+python -B -m papersentry retention-cleanup --days 7 --backup-days 7 --apply
+```
+
+备份清理始终至少保留最新 3 份；`data/cache` 只清理超过保留期的可再生请求缓存；`data/toc_images` 只清理超过保留期且没有剩余文章引用的孤儿文件。需要每日自动维护时，可由 Windows 任务计划程序每天调用一次上述 `--apply` 命令，保留期和单轮上限可通过 `.env` 的 `PAPERSENTRY_RETENTION_*` 调整。
+
+### RSS、摘要和翻译运维流程
+
+所有批量维护默认从 dry-run 开始。只有 dry-run 输出已经人工检查、目标范围明确、且已经创建新的 SQLite 一致性备份后，才允许执行 `--apply`。不要把 403、429、超时或代理错误当作“摘要缺失”直接覆盖进库。
+
+#### 安全执行顺序
+
+```powershell
+# 1) 先确认工作树和数据库健康；不要用 reset/checkout 回退用户改动
+git status --short
+python -B scripts\smoke_check.py
+python -B -m papersentry audit-abstracts --limit 50
+
+# 2) RSS 刷新：只负责抓取和入库，不会批量翻译摘要
+python -B -m papersentry refresh-feed --feed-id 9
+python -B -m papersentry refresh
+
+# 3) 任何写库 apply 前，先创建本轮专用备份并保留输出路径
+python -B -m papersentry backup-db --label before-rss-abstract-translation-work
+
+# 4) apply 后再跑健康检查和 Web UI smoke
+python -B scripts\smoke_check.py
+python -B -m papersentry serve
+```
+
+Web UI 默认地址是 `http://127.0.0.1:8765/`。数据库维护后刷新页面即可看到新数据；如果改过代码或环境变量，先停止旧服务再重新 `serve`。不要在日志、截图或文档里打印 `.env` 中的 API key。
+
+#### dry-run 和 apply 的区别
+
+| 命令 | dry-run 做什么 | apply 做什么 | apply 前检查 |
+| --- | --- | --- | --- |
+| `startup-backfill` | Freezes missing abstract, TOC, `title_zh`, and `summary_zh` candidates and previews bounded batches; no writes. Camoufox is off unless `--with-camoufox` or the startup env switch is explicit. | Creates one `before-startup-backfill` backup before the round, then writes identity-checked abstracts, validated TOC URLs, optional capped ACS Camoufox results, and translation backend results; Web dashboard schedules this once per service session. | Start with `--limit 3 --dry-run`; use `--with-camoufox --camoufox-limit 10` for the full capped validation. Access-control pages remain empty/failed. |
+| `retention-cleanup` | 统计超过保留期的已读/已忽略且未星标文章、过期缓存/备份和孤儿 TOC；不迁移、不删除。 | 自动创建并校验 `before-retention-cleanup` 备份，再按 `--max-articles` 上限删除文章和关联行为；旧备份至少保留 3 份。 | 先检查 `eligible_articles`、`selected_articles`、`reclaimable_bytes` 和记录样本；未读/星标永不进入候选。 |
+| `repair-abstracts` | 只用已缓存 `raw_json` 重新判定摘要质量、来源和预览；事务回滚，输出 `would_change`/`details`。不联网。 | 按 `--batch-size` 写入离线修复结果；可能清空误判完整摘要，英文摘要变化时会清空旧 `summary_zh`。当前实现不自动备份。 | 先跑 `audit-abstracts` 和小范围 `--dry-run`，再手动 `backup-db`。优先用 `--feed-id`、`--article-id`、`--category` 或小 `--limit`。 |
+| `enrich-abstracts` | 联网收集候选并预览结果，顺序为出版社公开页面、Crossref、OpenAlex/PubMed/Europe PMC/Semantic Scholar、严格匹配的出版社仓储；数据库事务回滚。 | 按批写入通过完整性检查的摘要/来源/质量；不会用标题、作者、日期或图片说明生成摘要。当前实现不自动备份。 | 先限定范围和并发，例如 `--feed-id`/`--limit`/`--workers 2 --per-domain 1`；429 后降低并发或稍后用 `--retry-errors`、`--resume-after-id`。 |
+| `translate-titles` | Previews articles missing `title_zh`; no translation endpoint call and no writes. | Creates `before-title-translation` backup, then writes `title_zh`; without an LLM key, only titles may use the no-key translation endpoint. | Start with `--limit 20 --dry-run`, then small-batch `--apply`; network failures keep `title_zh` empty. |
+| `translate-summaries` | 只筛选 `abstract_quality == complete`、有英文 `summary`、且默认缺 `summary_zh` 的文章；不调用翻译 API，不写库。 | 调用翻译后端写入 `summary_zh`，`--force` 才重译已有中文摘要；最多 2 个摘要翻译 worker；有待翻译且后端可用时会自动创建 `before-summary-translation` 备份。 | 仍需先手动 `backup-db` 并先翻译 5-10 篇检查术语、公式、符号和可读性；不要一次翻译全库。 |
+| `discover-browser-metadata` | 只对显式 `--article-id` 或 `--feed-id` 的 ACS DOI 页面运行受控 Camoufox 回退，`--limit` 硬上限 10、单 worker；预览公开摘要和 TOC 候选，事务回滚。 | 自动创建 `before-browser-metadata` 备份后写入通过 DOI/题名校验的摘要、TOC 或受限错误；仅用于公开 HTML/meta/JSON-LD/Abstract 区块和图片元数据。 | 必须已配置 `PAPERSENTRY_CAMOUFOX_PYTHON/PAPERSENTRY_CAMOUFOX_EXECUTABLE`，先单篇 dry-run 人工看 `source`、`reliability`、`toc_action`、`error`。遇到登录、验证码、Cloudflare challenge、订阅或机构访问控制时停止并记录 `access_restricted`。 |
+
+常用小批命令：
+
+```powershell
+# 离线修复：先看 would_change/details，再备份后 apply
+python -B -m papersentry repair-abstracts --feed-id 9 --limit 25 --dry-run --batch-size 25
+python -B -m papersentry backup-db --label before-repair-abstracts-feed-9
+python -B -m papersentry repair-abstracts --feed-id 9 --limit 25 --apply --batch-size 25
+
+# 联网摘要补全：429 或 403 多时先减小 workers/per-domain，不要扩大批量
+python -B -m papersentry enrich-abstracts --feed-id 9 --limit 10 --dry-run --workers 2 --per-domain 1
+python -B -m papersentry backup-db --label before-enrich-abstracts-feed-9
+python -B -m papersentry enrich-abstracts --feed-id 9 --limit 10 --apply --workers 2 --per-domain 1 --batch-size 5
+
+# 摘要中文翻译：dry-run 不触发 API；apply 才调用翻译端点
+python -B -m papersentry translate-summaries --feed-id 9 --limit 5 --dry-run
+python -B -m papersentry backup-db --label before-translate-summaries-feed-9
+python -B -m papersentry translate-summaries --feed-id 9 --limit 5 --apply --workers 2
+
+# ACS 公开页面浏览器回退：只能显式小批，不能作为通用爬虫
+python -B -m papersentry discover-browser-metadata --article-id 2230 --dry-run
+python -B -m papersentry discover-browser-metadata --feed-id 9 --limit 5 --dry-run
+python -B -m papersentry backup-db --label before-browser-metadata-feed-9
+python -B -m papersentry discover-browser-metadata --feed-id 9 --limit 5 --apply --batch-size 5
+```
+
+#### 常见失败处理
+
+| 现象 | 判断 | 处理 |
+| --- | --- | --- |
+| ACS RSS 403 | `refresh` 或 Dashboard 里看到 ACS feed 的 `403 Forbidden`。这是 RSS 源受限，不是程序崩溃。 | 先确认 `feeds.yml` 是否配置 Crossref 回退；单源用 `python -B -m papersentry refresh-feed --feed-id <id>` 复现。不要用浏览器回退批量抓 RSS；`discover-browser-metadata` 只用于显式小批 ACS 公开文章页。 |
+| Crossref 429 | 输出含 `rate_limited`、`Crossref HTTP 429` 或 RSS 回退失败。 | 暂停扩大批量，降低 `--workers`/`--per-domain`，设置或检查 `PAPERSENTRY_CROSSREF_MAILTO` 与 `PAPERSENTRY_CROSSREF_MIN_INTERVAL`，稍后用 `--retry-errors` 或 `--resume-after-id` 接续。429 不能覆盖已有可靠摘要。 |
+| Windows 系统代理 `127.0.0.1:9` | 多个来源同时出现 `connection_error`，错误里含 `127.0.0.1:9` 或本机拒绝连接。 | 这是系统/环境代理指向空端口。可临时在 `.env` 设 `PAPERSENTRY_IGNORE_SYSTEM_PROXY=true` 后重启命令，或修正 Windows/PowerShell 代理。排查时只看代理变量名和值，不打印任何 API key。 |
+| 图片验证 403 | TOC 补全记录里 `toc_error` 或错误为 `image HTTP 403`。 | 说明候选图片前缀无法公开验证。保留为空或记录 `invalid`，不要下载完整大图、PDF、补充材料，也不要冒充登录态、绕过防盗链或访问控制。 |
 ### 星标文章保护
 
 - ⭐ 星标文章**不会被批量忽略**
